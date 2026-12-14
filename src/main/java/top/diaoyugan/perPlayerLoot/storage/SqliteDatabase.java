@@ -1,8 +1,8 @@
 package top.diaoyugan.perPlayerLoot.storage;
 
 import java.io.File;
+import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.concurrent.CompletableFuture;
@@ -15,6 +15,7 @@ import java.util.logging.Logger;
 
 /** Owns the SQLite connection and serializes every operation on one database thread. */
 final class SqliteDatabase implements AutoCloseable {
+    private final SqliteConnections connections = new SqliteConnections();
     private final File file;
     private final Logger logger;
     private final ExecutorService executor;
@@ -36,7 +37,7 @@ final class SqliteDatabase implements AutoCloseable {
         if (this.connection != null) throw new SQLException("SQLite loot storage is already open.");
         try {
             this.executor.submit(() -> {
-                Connection opened = DriverManager.getConnection("jdbc:sqlite:" + this.file.getAbsolutePath());
+                Connection opened = this.connections.open(this.file.toPath(), password);
                 try {
                     configure(opened, password);
                     this.connection = opened;
@@ -63,7 +64,11 @@ final class SqliteDatabase implements AutoCloseable {
     private static void configure(final Connection connection, final String password) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             if (password != null && !password.isBlank()) {
-                statement.execute("PRAGMA key = '" + password.replace("'", "''") + "'");
+                try (var salt = statement.executeQuery("PRAGMA cipher_salt")) {
+                    if (!salt.next() || salt.getString(1) == null || salt.getString(1).isBlank()) {
+                        throw new SQLException("SQLite encryption is unavailable. Refusing to store plaintext data.");
+                    }
+                }
             }
             statement.execute("PRAGMA journal_mode=WAL");
             statement.execute("PRAGMA synchronous=NORMAL");
@@ -165,6 +170,11 @@ final class SqliteDatabase implements AutoCloseable {
             this.logger.log(Level.SEVERE, "Could not close SQLite loot storage.", exception);
         } finally {
             this.executor.shutdown();
+            try {
+                this.connections.close();
+            } catch (IOException exception) {
+                this.logger.log(Level.WARNING, "Could not release the SQLite driver.", exception);
+            }
         }
     }
 

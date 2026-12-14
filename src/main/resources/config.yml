@@ -84,8 +84,10 @@ allow-sneak-destroy-natural-loot-brushables: false
 
 # ==================== Database ====================
 
-# SQLite database password. It must be a string; keep "" when no password is needed.
-# A full server restart is required after changing it; /perplayerloot reload does not reopen the database.
+# Leave blank for plaintext storage. A non-blank password encrypts loot-data.sqlite on startup,
+# including existing plaintext databases. Stop the server and back up the database before enabling.
+# Keep the password quoted and protect this file. Losing the password makes the database unreadable.
+# Changing or clearing this value cannot rotate or remove the key. Reload does not reopen the database.
 database:
   password: ""
 

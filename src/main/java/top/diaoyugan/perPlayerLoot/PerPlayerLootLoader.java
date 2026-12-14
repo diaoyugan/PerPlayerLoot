@@ -17,7 +17,7 @@ public class PerPlayerLootLoader implements PluginLoader {
             "default",
             MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR
         ).build());
-        resolver.addDependency(new Dependency(new DefaultArtifact("org.xerial:sqlite-jdbc:3.50.3.0"), null));
+        resolver.addDependency(new Dependency(new DefaultArtifact("io.github.willena:sqlite-jdbc:3.53.4.0"), null));
         builder.addLibrary(resolver);
     }
 }

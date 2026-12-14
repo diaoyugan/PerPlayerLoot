@@ -117,8 +117,8 @@ advanced-logging:
   - 阻止漏斗或其他容器搬运受管理自然战利品容器中的物品。
 
 - `database.password`
-  - SQLite 密码配置，可留空。
-  - 该配置在数据库连接打开时应用，修改后需要重启服务端。
+  - 留空时使用明文存储。设置强密码并用引号括起来，服务端下次启动时会加密数据库。
+  - 请先备份数据库，升级步骤见[数据存储](#数据存储)。
 
 - `personal-drop-timeout-seconds`
   - 个人展示框和可疑方块掉落物的超时时间。
@@ -208,6 +208,12 @@ plugins/PerPlayerLoot/loot-data.sqlite
 ```
 plugins/PerPlayerLoot/loot-data.yml.migrated
 ```
+
+### 数据库加密
+
+使用标准 Xerial 驱动的旧版本会忽略 `database.password`。**升级或启用加密前**，请先停服，妥善备份插件目录，并核对 `config.yml` 中的密码。如果已设置非空白密码，首次启动时插件会使用 SQLite3 Multiple Ciphers 的 SQLCipher 模式，直接加密已有的明文数据库。密码留空时，原有明文数据库无需转换即可读取。
+
+请单独保存密码，并限制对 `config.yml` 的访问，因为其中以明文保存密码。加密不会保护旧备份或导出的文件。密码缺失或错误时，插件会拒绝打开加密数据库。请恢复原密码并重启服务端。修改或清空配置无法更换密钥或解除加密，`/perplayerloot reload` 也不会重新打开数据库。
 
 ## 注意事项
 

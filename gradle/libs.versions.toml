@@ -4,6 +4,7 @@ minecraft = "26.2"
 protocollib = "5.4.0"
 junit = "5.13.4"
 sqlite-jdbc = "3.50.3.0"
+sqlite-mc = "3.53.4.0"
 mockito = "5.18.0"
 
 run-task = "3.0.2"
@@ -15,6 +16,7 @@ junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+sqlite-mc = { module = "io.github.willena:sqlite-jdbc", version.ref = "sqlite-mc" }
 mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
 
 [plugins]

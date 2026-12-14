@@ -117,8 +117,8 @@ Options:
   - Blocks hopper/container transfer involving managed natural loot containers.
 
 - `database.password`
-  - Optional SQLite password setting.
-  - This is applied when the database connection opens, so changing it requires a server restart.
+  - Leave blank for plaintext storage. Set a strong, quoted password to encrypt the database on the next server start.
+  - Back up the database first. See [Data Storage](#data-storage) for upgrade instructions.
 
 - `personal-drop-timeout-seconds`
   - Timeout for personal item-frame and suspicious-block drops.
@@ -208,6 +208,12 @@ If an old `loot-data.yml` exists, the plugin migrates it to SQLite once and rena
 ```
 plugins/PerPlayerLoot/loot-data.yml.migrated
 ```
+
+### Database encryption
+
+Versions using the standard Xerial driver ignored `database.password`. **Before upgrading or enabling encryption**, stop the server, back up the plugin directory securely and check the password in `config.yml`. If it is already set, the first start automatically encrypts the existing plaintext database in place using SQLite3 Multiple Ciphers in SQLCipher mode. A blank password keeps plaintext databases readable without conversion.
+
+Keep a separate copy of the password and restrict access to `config.yml`, which stores it in plain text. Encryption does not protect old backups or exported files. A missing or incorrect password prevents the plugin from opening an encrypted database. Restore the original password and restart. Editing the setting cannot rotate the key or decrypt the database, and `/perplayerloot reload` does not reopen it.
 
 ## Notes
 

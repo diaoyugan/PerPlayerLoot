@@ -16,6 +16,7 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.paper.api)
     testImplementation(libs.sqlite.jdbc)
+    testRuntimeOnly(libs.sqlite.mc)
     testImplementation(libs.mockito.core)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
