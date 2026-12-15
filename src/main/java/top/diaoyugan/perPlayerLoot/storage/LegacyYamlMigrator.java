@@ -106,10 +106,11 @@ final class LegacyYamlMigrator {
                 UUID.fromString(yaml.getString(path + ".source")),
                 item,
                 location,
+                UUID.fromString(worldId),
                 yaml.getLong(path + ".created"),
                 PersonalDropState.valueOf(yaml.getString(path + ".state", "RECOVERED"))
             );
-            drops.add(StoredPersonalDrop.from(drop, UUID.fromString(worldId)));
+            drops.add(StoredPersonalDrop.from(drop));
         }
         return drops;
     }

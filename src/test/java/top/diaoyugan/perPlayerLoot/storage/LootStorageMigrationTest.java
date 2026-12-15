@@ -6,14 +6,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
+import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import top.diaoyugan.perPlayerLoot.PerPlayerLoot;
@@ -143,6 +148,77 @@ class LootStorageMigrationTest {
             }
         } finally {
             storage.save();
+        }
+    }
+
+    @Test
+    void replaysEmergencySnapshotsAtomicallyAndDeletesTheFileOnlyAfterSuccess() throws Exception {
+        UUID player = UUID.randomUUID();
+        UUID world = UUID.randomUUID();
+        String container = world + ";4;64;4";
+        String dropId = UUID.randomUUID().toString();
+        String source = UUID.randomUUID().toString();
+        var originalDrop = new LootStorage.StoredPersonalDrop(dropId, player.toString(), source, new byte[] {2},
+            world.toString(), 0, 64, 0, 0, 0, 1, "ACTIVE");
+        var consumedDrop = new LootStorage.StoredPersonalDrop(dropId, player.toString(), source, new byte[] {2},
+            world.toString(), 0, 64, 0, 0, 0, 1, "PICKED_UP");
+        var initial = openStorage();
+        initial.importLegacyData(Map.of(player, Map.of(container, new byte[] {1})), Map.of(), List.of(originalDrop));
+        initial.save();
+
+        var recovery = new RecoveryFile(this.temporaryDirectory.resolve("loot-recovery.sqlite"));
+        recovery.write("", new RecoveryFile.Snapshot(Map.of(player, Map.of(container, new byte[] {3})), List.of(consumedDrop)));
+
+        Path file = this.temporaryDirectory.resolve("loot-data.sqlite");
+        try (var check = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = check.createStatement()) {
+            sql.execute("""
+                CREATE TRIGGER fail_replay BEFORE DELETE ON personal_drops WHEN OLD.state = 'ACTIVE'
+                BEGIN SELECT RAISE(ABORT, 'test replay failure'); END
+                """);
+            assertThrows(IllegalStateException.class, this::openStorage);
+            assertTrue(Files.exists(recovery.path()));
+            try (var rows = sql.executeQuery("SELECT contents FROM container_inventories")) {
+                assertTrue(rows.next());
+                assertArrayEquals(new byte[] {1}, rows.getBytes(1));
+            }
+            sql.execute("DROP TRIGGER fail_replay");
+        }
+
+        LootStorage restored = openStorage();
+        try {
+            assertFalse(Files.exists(recovery.path()));
+            assertArrayEquals(new byte[] {3}, restored.getContainerInventoryDataAsync(container, player).join());
+            try (var check = DriverManager.getConnection("jdbc:sqlite:" + file);
+                 var sql = check.createStatement();
+                 var rows = sql.executeQuery("SELECT entity_uuid FROM personal_drops")) {
+                assertFalse(rows.next());
+            }
+        } finally {
+            restored.save();
+        }
+    }
+
+    @Test
+    void shutdownWritesRetainedInventoriesForTheNextStartup() throws Exception {
+        UUID player = UUID.randomUUID();
+        String container = UUID.randomUUID() + ";4;64;4";
+        LootStorage storage = openStorage();
+        ItemStack[] contents = new ItemStack[1];
+        try (var items = mockStatic(ItemStack.class)) {
+            items.when(() -> ItemStack.serializeItemsAsBytes(contents)).thenReturn(new byte[] {8});
+            storage.retainUnsavedInventories(player, Map.of(container, contents));
+        } finally {
+            storage.save();
+        }
+        Path recovery = this.temporaryDirectory.resolve("loot-recovery.sqlite");
+        assertTrue(Files.exists(recovery));
+
+        LootStorage restored = openStorage();
+        try {
+            assertArrayEquals(new byte[] {8}, restored.getContainerInventoryDataAsync(container, player).join());
+            assertFalse(Files.exists(recovery));
+        } finally {
+            restored.save();
         }
     }
 

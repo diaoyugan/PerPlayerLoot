@@ -104,7 +104,8 @@ final class SqliteConnections implements Closeable {
             }
         } catch (SQLException | IOException | ReflectiveOperationException failure) {
             if (complete) {
-                throw new SQLException("Encryption failed. Secure the plaintext backup at " + backup, failure);
+                throw new SQLException("Encryption failed. Stop the server and preserve the plaintext backup at "
+                    + backup + ". See Database encryption recovery in the project README.", failure);
             }
             Files.deleteIfExists(backup);
             throw failure;

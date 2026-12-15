@@ -154,7 +154,7 @@ The plugin manages `config-version`, adds missing options, removes retired optio
   - Timeout in seconds for personal item-frame and suspicious-block drops. The minimum is `1` second.
 
 - `personal-drop-timeout-action`
-  - `RECOVER`: recover the drop so it can be regenerated for the owner later.
+  - `RECOVER` stores the drop until the owner next signs in. If the spawn chunk is unloaded, the drop waits for the player to return to that chunk.
   - `EXPIRE` removes the drop and deletes its record permanently.
   - Any other value behaves as `RECOVER`.
 
@@ -214,6 +214,22 @@ Keep the password safe and restrict access to `config.yml`. An encrypted databas
 
 Editing or clearing the configured password cannot rotate the key or remove encryption. The plugin reads the database password when the server starts.
 
+### Database encryption recovery
+
+If encryption fails and the log names a `loot-data.sqlite.pre-rekey-*.bak` file, that plaintext backup contains the database as it was before migration.
+
+1. Stop the server. Keep the backup and move the failed `loot-data.sqlite` together with any `-wal`, `-shm`, and `-journal` files to another directory. Keep them together for troubleshooting.
+2. Copy the backup named in the log to `loot-data.sqlite` in the plugin data directory. You can open a copy in a standard SQLite tool first and confirm that `PRAGMA integrity_check` returns `ok`.
+3. Leave `database.password` blank to start with the restored plaintext database. To retry encryption, resolve the error reported in the log and start with the password configured. Keep the backup until you have verified that the plugin loads and the inventories and claim records are available.
+
+Restrict access to this plaintext backup. If the log gives no backup path, preserve the database files and restore from an earlier backup taken with the server stopped.
+
+### Unsaved data at shutdown
+
+If database writes still fail after a retry during normal shutdown, the plugin attempts to save the pending inventory and drop changes to `loot-recovery.sqlite`. The file uses the password settings in effect when the live database was opened. Keep it alongside the original database and restart after resolving the write failure. The plugin applies the pending changes before enabling loot features and removes the recovery file after the changes are saved. If recovery fails, the plugin keeps the file and stops loading.
+
+A sudden power loss, forced process termination, or a disk that cannot accept writes can prevent the plugin from creating this file.
+
 ### Exporting the database
 
 Run `perplayerloot decrypt` in the local server console to create a snapshot for backup, migration, or inspection with standard SQLite tools.
@@ -241,5 +257,5 @@ Run `/perplayerloot reload` to apply language changes.
 
 - **Container detection.** The plugin identifies natural loot containers by their vanilla LootTable. It clears stored player inventories when a container is destroyed or loses its LootTable and leaves plugin management. Disabling hopper or chest merge protection can allow vanilla interactions to consume a container's LootTable.
 - **Item-frame detection.** Frames placed or filled by players are excluded from natural loot. The default eligible item is the elytra (`ELYTRA`). Use `loot-frame-materials` to configure other items.
-- **Personal drops.** Item frames and archaeology use the same personal drop system. Use `personal-drop-timeout-action` to control what happens when a drop times out.
+- **Personal drops.** Item frames and archaeology use the same personal drop system. A drop recovered on chunk unload returns when its owner re-enters the original spawn chunk. Use `personal-drop-timeout-action` to control what happens when a drop times out. If another mechanism transfers the item, the plugin clears the old record to avoid spawning a second copy.
 - **Data consistency.** The plugin saves virtual inventories after item interactions. Minecraft player saves and the plugin database are written independently, so an unexpected server shutdown can leave the most recent item transfer out of sync.
