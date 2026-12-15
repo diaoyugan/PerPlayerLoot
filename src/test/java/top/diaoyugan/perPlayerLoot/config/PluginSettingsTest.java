@@ -36,4 +36,12 @@ class PluginSettingsTest {
             PluginSettings.from(config).personalDrops().timeoutAction()
         );
     }
+
+    @Test
+    void includingTheContainerLootTableSeedIsOptIn() {
+        YamlConfiguration config = new YamlConfiguration();
+        assertFalse(PluginSettings.from(config).includeContainerLootTableSeed());
+        config.set("include-container-loot-table-seed", true);
+        assertTrue(PluginSettings.from(config).includeContainerLootTableSeed());
+    }
 }

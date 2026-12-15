@@ -5,8 +5,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.logging.Level;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import top.diaoyugan.perPlayerLoot.PerPlayerLoot;
 
@@ -22,27 +26,41 @@ public final class ConfigUpdater {
             return;
         }
 
-        YamlConfiguration currentConfig = YamlConfiguration.loadConfiguration(configFile);
+        YamlConfiguration currentConfig = new YamlConfiguration();
+        try {
+            currentConfig.load(configFile);
+        } catch (InvalidConfigurationException exception) {
+            // YAML parser diagnostics may contain the password line.
+            throw new IllegalStateException("Invalid YAML in config.yml. Correct the file before retrying.");
+        } catch (IOException exception) {
+            throw new IllegalStateException("Could not read config.yml.", exception);
+        }
         YamlConfiguration defaultConfig = loadDefaultConfig(plugin);
         YamlConfiguration updatedConfig = new YamlConfiguration();
 
         copyKnownKeys(defaultConfig, currentConfig, updatedConfig, "");
+        Path target = configFile.toPath().toAbsolutePath();
         try {
-            updatedConfig.save(configFile);
+            Path temporary = Files.createTempFile(target.getParent(), "config-", ".tmp");
+            try {
+                updatedConfig.save(temporary.toFile());
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
         } catch (IOException exception) {
-            plugin.getLogger().log(Level.SEVERE, "Could not update config.yml.", exception);
+            plugin.getLogger().log(Level.WARNING, "Could not update config.yml. Using the current file.", exception);
         }
     }
 
     private static YamlConfiguration loadDefaultConfig(final PerPlayerLoot plugin) {
         try (InputStream inputStream = plugin.getResource("config.yml")) {
-            if (inputStream == null) {
-                return new YamlConfiguration();
-            }
-            return YamlConfiguration.loadConfiguration(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
-        } catch (IOException exception) {
-            plugin.getLogger().log(Level.SEVERE, "Could not read bundled config.yml.", exception);
-            return new YamlConfiguration();
+            if (inputStream == null) throw new IOException("Bundled config.yml is missing.");
+            YamlConfiguration defaults = new YamlConfiguration();
+            defaults.load(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+            return defaults;
+        } catch (IOException | InvalidConfigurationException exception) {
+            throw new IllegalStateException("Could not read bundled config.yml.", exception);
         }
     }
 

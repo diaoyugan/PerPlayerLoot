@@ -1,63 +1,75 @@
 # PerPlayerLoot
 
-PerPlayerLoot is a Paper plugin for Minecraft 26.2 that makes natural loot containers, archaeology blocks, and selected natural item-frame loot per-player.
+PerPlayerLoot is a per-player loot plugin for Minecraft 26.2 servers running Paper.
 
-Chinese documentation: [README.zh-CN.md](README.zh-CN.md)
+The plugin keeps a separate loot inventory and claim record for each player, so multiple players can explore the same natural structure and collect their own loot.
+
+[简体中文](README.zh-CN.md)
 
 ## Features
 
-- Per-player chests, barrels, and chest minecarts: each player opens an isolated virtual inventory generated from the original loot table.
-- Real container open/close animation is preserved.
-- Hopper protection for managed natural loot containers.
-- Per-player natural item-frame loot, such as Elytra in End Ships.
-- Item-frame loot drops as a real item entity for the owner, while other players cannot see or pick it up.
-- Real item-frame entity and its displayed item are never removed or cleared by the plugin.
-- Per-player suspicious sand and gravel with vanilla brushing animation, particles, and sounds while the block remains visually unbrushed.
-- Optional protection for destroying natural loot containers, loot item frames, and suspicious blocks.
-- SQLite storage.
-- External language files for server-owner translations.
-
-## Requirements
-
-- Paper 26.2
-- Java 25
-- ProtocolLib is optional but required for personal item-frame and suspicious-block drops.
-
-If ProtocolLib is not installed, the plugin still enables, but personal item-frame and suspicious-block drops are disabled and a warning is logged.
+- **Per-player loot containers.** Chests, barrels, chest minecarts, and other containers with a vanilla LootTable generate and save a separate inventory for each player. Vanilla opening and closing animations are preserved.
+- **Per-player item-frame loot.** Players can individually claim eligible items such as the elytra in an End Ship. The original frame keeps its displayed item.
+- **Per-player archaeology.** Each player can brush the same suspicious sand or gravel. Vanilla brushing animations, particles, and sounds are preserved.
+- **Personal drops.** Only the owner can see and pick up loot dropped by item frames and archaeology.
+- **Loot protection.** Configure who can break loot containers, item frames, and archaeology blocks, and control chest merging and hopper transfers.
+- **Persistent storage.** SQLite stores inventories, claims, and personal drops. Database encryption is available.
+- **Language support.** Messages follow the player's client language. Server owners can customize messages using external language files.
 
 ## Installation
 
-1. Build the plugin:
-   ```
-   ./gradlew build
-   ```
-2. Copy the generated `build/libs/PerPlayerLoot-<version>.jar` to the server `plugins` folder.
-3. Install ProtocolLib if you want personal item-frame or suspicious-block drops.
-4. Restart the server.
+Requirements
+
+- Paper 26.2
+- Java 25
+- ProtocolLib (required for personal item-frame and archaeology loot)
+
+Place the plugin JAR in the server's `plugins/` directory and start the server.
+
+Per-player loot containers work without ProtocolLib.
+
+### Building from source
+
+Run `./gradlew build` on Linux or macOS, or `.\gradlew.bat build` on Windows.
+
+The JAR is written to `build/libs/`.
 
 ## Configuration
 
-Default `config.yml`:
+The configuration file is located at `plugins/PerPlayerLoot/config.yml`. The complete default configuration is shown below.
 
 ```
 config-version: 1
 
+include-container-loot-table-seed: false
+
 protect-natural-loot-containers-from-destruction: true
+
 allow-destroy-natural-loot-containers: false
+
 protect-natural-loot-containers-from-merging: true
+
 allow-merge-natural-loot-containers: false
+
 protect-natural-loot-containers-from-hoppers: true
+
 protect-natural-loot-frames-from-destruction: true
+
 allow-destroy-natural-loot-frames: false
+
 allow-sneak-destroy-natural-loot-frames: false
+
 protect-natural-loot-brushables-from-destruction: true
+
 allow-destroy-natural-loot-brushables: false
+
 allow-sneak-destroy-natural-loot-brushables: false
 
 database:
   password: ""
 
 personal-drop-timeout-seconds: 300
+
 personal-drop-timeout-action: RECOVER
 
 loot-frame-materials:
@@ -65,19 +77,26 @@ loot-frame-materials:
 
 advanced-logging:
   enabled: false
+
   max-file-size-mb: 10
+
   retained-files: 5
 ```
 
-Options:
+The plugin manages `config-version`, adds missing options, removes retired options, and updates the default comments.
+
+### Loot containers
+
+- `include-container-loot-table-seed`
+  - Includes the original container LootTable seed when generating loot. The default is `false`. Each player still gets an independent roll when enabled. This setting applies when an inventory is first generated. Previously saved inventories keep their contents.
 
 - `protect-natural-loot-containers-from-destruction`
-  - Master switch for container destruction protection. When disabled, players and environmental damage can destroy containers; related `allow-*` settings and permissions are ignored.
+  - Controls container destruction protection. When disabled, players and environmental damage can destroy containers regardless of the related `allow-*` settings and permissions.
 
 - `allow-destroy-natural-loot-containers`
   - Only applies while container destruction protection is enabled.
   - `true`: everyone and environmental damage can destroy natural loot containers.
-  - `false`: only players with `perplayerloot.destroy.containers` can destroy them; environmental damage is blocked.
+  - When set to `false`, only players with `perplayerloot.destroy.containers` can destroy them. Environmental damage is blocked.
 
 - `protect-natural-loot-containers-from-merging`
   - Master switch for chest merge protection. Disabling it allows vanilla mixed double chests, which may consume the loot table and clear personal data.
@@ -86,6 +105,14 @@ Options:
   - Only applies while chest merge protection is enabled.
   - `true`: everyone can merge placed chests with natural loot containers.
   - `false`: only players with `perplayerloot.merge.containers` can merge them.
+
+- `protect-natural-loot-containers-from-hoppers`
+  - Blocks hopper/container transfer involving managed natural loot containers.
+
+### Item frames
+
+- `protect-natural-loot-frames-from-destruction`
+  - Master switch for frame destruction protection. When disabled, attacks destroy the real frame instead of claiming personal loot.
 
 - `allow-destroy-natural-loot-frames`
   - Only applies while frame destruction protection is enabled.
@@ -97,39 +124,41 @@ Options:
   - `true`: players can destroy natural loot item frames while sneaking.
   - `false`: only players with `perplayerloot.destroy.frames` can destroy them while sneaking.
 
-- `protect-natural-loot-frames-from-destruction`
-  - Master switch for frame destruction protection. When disabled, attacks destroy the real frame instead of claiming personal loot.
+- `loot-frame-materials`
+  - Non-player-managed item frames containing these materials are treated as natural loot frames.
+
+### Archaeology
 
 - `protect-natural-loot-brushables-from-destruction`
-  - Master switch for suspicious-block destruction protection. When disabled, players, explosions, and entity changes may remove them; normal brushing remains per-player.
+  - Controls suspicious-block destruction protection. When disabled, players, explosions, and entity changes may remove these blocks. Normal brushing remains per-player.
 
 - `allow-destroy-natural-loot-brushables`
   - Only applies while suspicious-block destruction protection is enabled.
   - `true`: everyone can directly destroy natural suspicious blocks, and explosions or other entity changes may remove them.
-  - `false`: ordinary players use the sneak-destroy rule below; players with `perplayerloot.destroy.brushables` may still destroy them directly.
+  - When set to `false`, ordinary players follow the sneak-destroy rule below. Players with `perplayerloot.destroy.brushables` can still break these blocks directly.
 
 - `allow-sneak-destroy-natural-loot-brushables`
   - Only applies while suspicious-block destruction protection is enabled.
   - `true`: players can destroy natural suspicious blocks while sneaking.
-  - `false`: sneaking does not bypass protection; `perplayerloot.destroy.brushables` still permits direct destruction without sneaking.
+  - When set to `false`, sneaking has no effect on protection. Players with `perplayerloot.destroy.brushables` can still break these blocks without sneaking.
 
-- `protect-natural-loot-containers-from-hoppers`
-  - Blocks hopper/container transfer involving managed natural loot containers.
+### Database
 
 - `database.password`
-  - Leave blank for plaintext storage. Set a strong, quoted password to encrypt the database on the next server start.
+  - For plaintext storage, leave this field blank. Set a strong, quoted password to encrypt an existing plaintext database or create an encrypted database on the next server start.
   - Back up the database first. See [Data Storage](#data-storage) for upgrade instructions.
 
+### Personal drops
+
 - `personal-drop-timeout-seconds`
-  - Timeout for personal item-frame and suspicious-block drops.
+  - Timeout in seconds for personal item-frame and suspicious-block drops. The minimum is `1` second.
 
 - `personal-drop-timeout-action`
   - `RECOVER`: recover the drop so it can be regenerated for the owner later.
-  - `EXPIRE`: remove and mark it expired.
+  - `EXPIRE` removes the drop and deletes its record permanently.
   - Any other value behaves as `RECOVER`.
 
-- `loot-frame-materials`
-  - Non-player-managed item frames containing these materials are treated as natural loot frames.
+### Logging
 
 - `advanced-logging.enabled`
   - Writes detailed creation, opening, saving, claiming, pickup, recovery, timeout, and cleanup events to both the console and plugin log directory.
@@ -142,84 +171,75 @@ Options:
 
 Advanced logs are stored at `plugins/PerPlayerLoot/logs/advanced-*.log` and may include player names and UUIDs, world coordinates, block or entity sources, loot tables, and item summaries.
 
-The plugin automatically updates `config.yml`: missing keys are added and removed keys are cleaned up.
-Default explanatory comments are preserved and updated. See the generated `config.yml` for the complete accepted values and consequences.
+## Commands and permissions
 
-## Commands
+| Command | Purpose | Access |
+| --- | --- | --- |
+| `/perplayerloot reload` | Reload the configuration and language files | `perplayerloot.reload` |
+| `/perplayerloot cleanup containers` | Remove stale container records in loaded chunks | `perplayerloot.admin` |
+| `/perplayerloot decrypt` | Export a plaintext database snapshot | Local server console only |
 
-```
-/perplayerloot reload
-/ppl reload
-/perplayerloot cleanup containers
-/ppl cleanup containers
-```
+All commands also accept `/ppl` as an alias.
 
-`reload` reloads `config.yml` and external language files. `cleanup containers` removes orphaned container
-records for currently loaded chunks and requires `perplayerloot.admin`.
+`perplayerloot.admin` includes `perplayerloot.reload`.
 
-## Permissions
+### Loot protection permissions
 
-```
-perplayerloot.admin
-perplayerloot.reload
-perplayerloot.destroy.containers
-perplayerloot.merge.containers
-perplayerloot.destroy.frames
-perplayerloot.destroy.brushables
-```
+- `perplayerloot.destroy.containers`
+  - Allows player destruction while container protection is enabled and ordinary destruction is disabled.
+- `perplayerloot.merge.containers`
+  - Allows merging while chest-merge protection is enabled and ordinary merging is disabled.
+- `perplayerloot.destroy.frames`
+  - Allows sneaking players to destroy natural loot item frames when both global frame destruction and ordinary sneak destruction are disabled.
+- `perplayerloot.destroy.brushables`
+  - Allows direct destruction of natural suspicious blocks without requiring the player to sneak.
 
-- `perplayerloot.admin`: allows orphaned-container cleanup and includes reload access.
-- `perplayerloot.reload`: allows using `/perplayerloot reload` and `/ppl reload`.
-- `perplayerloot.destroy.containers`: allows player destruction while container protection is enabled and ordinary destruction is disabled.
-- `perplayerloot.merge.containers`: allows merging while chest-merge protection is enabled and ordinary merging is disabled.
-- `perplayerloot.destroy.frames`: allows sneaking players to destroy natural loot item frames when both global frame destruction and ordinary sneak destruction are disabled.
-- `perplayerloot.destroy.brushables`: allows direct destruction of natural suspicious blocks without requiring the player to sneak.
+## Data storage
 
-## Language Files
+The plugin stores data in `plugins/PerPlayerLoot/loot-data.sqlite`.
 
-On first startup, default language files are released to:
+### Migrating legacy data
 
-```
-plugins/PerPlayerLoot/lang/en_us.json
-plugins/PerPlayerLoot/lang/zh_cn.json
-```
+At startup, the plugin imports records from `loot-data.yml` if that file exists in the plugin directory and the SQLite database is empty.
 
-The plugin loads all `*.json` files in `plugins/PerPlayerLoot/lang/`.
-
-Server owners can add unsupported languages by creating files such as:
-
-```
-plugins/PerPlayerLoot/lang/zh_tw.json
-plugins/PerPlayerLoot/lang/ja_jp.json
-```
-
-Player messages are selected by the player's client language. If a language or key is missing, English is used as fallback.
-
-## Data Storage
-
-The plugin stores data in SQLite:
-
-```
-plugins/PerPlayerLoot/loot-data.sqlite
-```
-
-If an old `loot-data.yml` exists, the plugin migrates it to SQLite once and renames it to:
-
-```
-plugins/PerPlayerLoot/loot-data.yml.migrated
-```
+After a successful migration, the old file is renamed to `loot-data.yml.migrated`.
 
 ### Database encryption
 
-Versions using the standard Xerial driver ignored `database.password`. **Before upgrading or enabling encryption**, stop the server, back up the plugin directory securely and check the password in `config.yml`. If it is already set, the first start automatically encrypts the existing plaintext database in place using SQLite3 Multiple Ciphers in SQLCipher mode. A blank password keeps plaintext databases readable without conversion.
+Set `database.password` in the configuration to enable database encryption. Older versions using the standard Xerial driver ignored this option. Check any existing password before upgrading.
 
-Keep a separate copy of the password and restrict access to `config.yml`, which stores it in plain text. Encryption does not protect old backups or exported files. A missing or incorrect password prevents the plugin from opening an encrypted database. Restore the original password and restart. Editing the setting cannot rotate the key or decrypt the database, and `/perplayerloot reload` does not reopen it.
+An existing plaintext database is encrypted on the next server start. Stop the server and back up the plugin directory before enabling encryption.
+
+Keep the password safe and restrict access to `config.yml`. An encrypted database requires the correct password. Old backups and exports keep the encryption state they had when they were created.
+
+Editing or clearing the configured password cannot rotate the key or remove encryption. The plugin reads the database password when the server starts.
+
+### Exporting the database
+
+Run `perplayerloot decrypt` in the local server console to create a snapshot for backup, migration, or inspection with standard SQLite tools.
+
+The command exports committed data to `loot-data-decrypted-*.sqlite` in the plugin data directory. It reports the path after checking the file's integrity.
+
+The live database keeps its current data and encryption settings.
+
+The exported file is plaintext. Store it as you would any other unencrypted backup.
+
+## Language support
+
+The plugin creates the following files in `plugins/PerPlayerLoot/lang/` on first startup.
+
+- `en_us.json` (English)
+- `zh_cn.json` (Simplified Chinese)
+
+Messages follow the player's client language and fall back to English if a language or message is missing.
+
+You can edit the existing files or add languages such as `zh_tw.json` or `ja_jp.json`.
+
+Run `/perplayerloot reload` to apply language changes.
 
 ## Notes
 
-- Natural loot containers are identified by their vanilla loot table.
-- If a managed container is destroyed or loses its loot table, its stored per-player inventory data is cleaned immediately.
-- Player-placed item frames, and item frames where players insert items, are not treated as natural loot frames.
-- Personal item-frame drops use real item entities plus ProtocolLib visibility control.
-- Natural suspicious blocks are never actually brushed away; progress is tracked per player and loot uses the same personal-drop mechanism.
-- Other players cannot see, pick up, or affect another player's personal drop.
+- **Container detection.** The plugin identifies natural loot containers by their vanilla LootTable. It clears stored player inventories when a container is destroyed or loses its LootTable and leaves plugin management. Disabling hopper or chest merge protection can allow vanilla interactions to consume a container's LootTable.
+- **Item-frame detection.** Frames placed or filled by players are excluded from natural loot. The default eligible item is the elytra (`ELYTRA`). Use `loot-frame-materials` to configure other items.
+- **Personal drops.** Item frames and archaeology use the same personal drop system. Use `personal-drop-timeout-action` to control what happens when a drop times out.
+- **Data consistency.** The plugin saves virtual inventories after item interactions. Minecraft player saves and the plugin database are written independently, so an unexpected server shutdown can leave the most recent item transfer out of sync.

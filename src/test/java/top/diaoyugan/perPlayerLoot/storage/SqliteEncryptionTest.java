@@ -51,6 +51,33 @@ class SqliteEncryptionTest {
             database.open(PASSWORD);
             assertClaim(database);
         }
+        try (var files = Files.list(this.directory)) {
+            assertTrue(files.noneMatch(path -> path.getFileName().toString().contains(".pre-rekey-")));
+        }
+        assertProtected();
+    }
+
+    @Test
+    void exportsCommittedWalDataToAStandalonePlaintextFileWhileTheEncryptedSourceIsOpen() throws Exception {
+        try (var database = database()) {
+            database.open(PASSWORD);
+            database.execute(connection -> {
+                try (var statement = connection.createStatement()) {
+                    statement.execute("CREATE TABLE claims(player TEXT)");
+                    statement.execute("INSERT INTO claims VALUES ('player-a')");
+                }
+                return null;
+            });
+            Path export = database.exportPlaintext().join();
+            assertTrue(Files.exists(file().resolveSibling(file().getFileName() + "-wal")));
+            try (var plain = DriverManager.getConnection("jdbc:sqlite:" + export);
+                 var statement = plain.createStatement();
+                 var rows = statement.executeQuery("SELECT player FROM claims")) {
+                assertTrue(rows.next());
+                assertEquals("player-a", rows.getString(1));
+            }
+            assertClaim(database);
+        }
         assertProtected();
     }
 

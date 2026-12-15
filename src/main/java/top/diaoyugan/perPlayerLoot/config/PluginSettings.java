@@ -10,6 +10,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 /** Immutable, validated configuration snapshot replaced atomically on reload. */
 public record PluginSettings(
     ContainerProtection containers,
+    boolean includeContainerLootTableSeed,
     FrameProtection frames,
     BrushableProtection brushables,
     Database database,
@@ -92,6 +93,7 @@ public record PluginSettings(
                 config.getBoolean("allow-merge-natural-loot-containers", false),
                 config.getBoolean("protect-natural-loot-containers-from-hoppers", true)
             ),
+            config.getBoolean("include-container-loot-table-seed", false),
             new FrameProtection(
                 config.getBoolean("protect-natural-loot-frames-from-destruction", true),
                 config.getBoolean("allow-destroy-natural-loot-frames", false),

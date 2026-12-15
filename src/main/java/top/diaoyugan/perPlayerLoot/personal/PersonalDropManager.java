@@ -1,8 +1,10 @@
 package top.diaoyugan.perPlayerLoot.personal;
 
+import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -18,9 +20,13 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.entity.ItemMergeEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.event.world.EntitiesUnloadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
@@ -35,6 +41,9 @@ public final class PersonalDropManager implements Listener {
     private final LootStorage storage;
     private final PersonalEntityVisibilityAdapter visibilityAdapter;
     private final Map<UUID, PersonalDrop> activeDrops = new HashMap<>();
+    private final Map<UUID, Item> pendingPickups = new HashMap<>();
+    private final Map<UUID, PersonalDrop> failedWrites = new HashMap<>();
+    private Set<UUID> legacyDropIds = Set.of();
     private BukkitTask timeoutTask;
 
     public PersonalDropManager(
@@ -51,6 +60,11 @@ public final class PersonalDropManager implements Listener {
     public void start() {
         if (this.timeoutTask != null) {
             return;
+        }
+        this.legacyDropIds = this.storage.legacyDropIds();
+        for (UUID id : this.legacyDropIds) {
+            Item old = findItem(id);
+            if (old != null) old.remove();
         }
         Bukkit.getPluginManager().registerEvents(this, this.plugin);
         this.timeoutTask = Bukkit.getScheduler().runTaskTimer(
@@ -224,10 +238,33 @@ public final class PersonalDropManager implements Listener {
 
     public void recoverAllActiveDrops() {
         for (PersonalDrop drop : List.copyOf(this.activeDrops.values())) {
-            recoverDrop(drop, true);
+            recoverDrop(drop, findItem(drop.entityId()));
         }
-        for (PersonalDrop drop : this.storage.getPersonalDrops(PersonalDropState.ACTIVE)) {
-            this.storage.setPersonalDropState(drop.entityId(), PersonalDropState.RECOVERED);
+        retryFailedWrites();
+    }
+
+    @EventHandler
+    public void onEntitiesLoad(final EntitiesLoadEvent event) {
+        if (this.legacyDropIds.isEmpty()) return;
+        for (var entity : event.getEntities()) {
+            if (entity instanceof Item && this.legacyDropIds.contains(entity.getUniqueId())) entity.remove();
+        }
+    }
+
+    @EventHandler
+    public void onEntitiesUnload(final EntitiesUnloadEvent event) {
+        for (var entity : event.getEntities()) {
+            if (!(entity instanceof Item item)) continue;
+            PersonalDrop drop = this.activeDrops.get(item.getUniqueId());
+            if (drop != null) recoverDrop(drop, item);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onItemMerge(final ItemMergeEvent event) {
+        if (this.activeDrops.containsKey(event.getEntity().getUniqueId())
+            || this.activeDrops.containsKey(event.getTarget().getUniqueId())) {
+            event.setCancelled(true);
         }
     }
 
@@ -245,16 +282,44 @@ public final class PersonalDropManager implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityPickupItemMonitor(final EntityPickupItemEvent event) {
-        PersonalDrop drop = this.activeDrops.get(event.getItem().getUniqueId());
-        if (drop == null) {
-            return;
+        Item item = event.getItem();
+        if (this.activeDrops.containsKey(item.getUniqueId())) {
+            // Paper temporarily exposes only the amount that fits, before Inventory.add runs.
+            this.pendingPickups.put(item.getUniqueId(), item);
         }
+    }
 
-        Bukkit.getScheduler().runTask(this.plugin, () -> {
-            if (!event.getItem().isValid() || event.getItem().isDead()) {
-                markPickedUp(drop.entityId());
-            }
-        });
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntityRemove(final EntityRemoveEvent event) {
+        if (!(event.getEntity() instanceof Item item)) return;
+        UUID id = item.getUniqueId();
+        if (event.getCause() == EntityRemoveEvent.Cause.PICKUP) {
+            markPickedUp(id);
+        } else if (event.getCause() == EntityRemoveEvent.Cause.UNLOAD) {
+            PersonalDrop drop = this.activeDrops.get(id);
+            if (drop != null) recoverDrop(drop, null);
+        }
+    }
+
+    @EventHandler
+    public void onTickEnd(final ServerTickEndEvent event) {
+        if (this.pendingPickups.isEmpty()) return;
+        for (UUID id : List.copyOf(this.pendingPickups.keySet())) {
+            PersonalDrop drop = this.activeDrops.get(id);
+            if (drop == null) continue;
+            PersonalDrop updated = settlePickup(drop);
+            if (updated != drop) persist(updated);
+        }
+    }
+
+    private PersonalDrop settlePickup(final PersonalDrop drop) {
+        Item item = this.pendingPickups.remove(drop.entityId());
+        if (item == null) return drop;
+        ItemStack remaining = item.getItemStack();
+        if (remaining.getAmount() == drop.itemStack().getAmount()) return drop;
+        PersonalDrop updated = drop.withItem(remaining);
+        this.activeDrops.put(drop.entityId(), updated);
+        return updated;
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -280,15 +345,17 @@ public final class PersonalDropManager implements Listener {
 
     @EventHandler
     public void onPlayerQuit(final PlayerQuitEvent event) {
-        recoverDrops(event.getPlayer().getUniqueId(), true);
+        recoverDrops(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
     public void onPlayerJoin(final PlayerJoinEvent event) {
+        Player player = event.getPlayer();
         Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
-            restoreDrops(event.getPlayer());
+            if (!player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player) return;
+            restoreDrops(player);
             if (this.visibilityAdapter != null) {
-                this.visibilityAdapter.resendClaimedFrameViews(event.getPlayer());
+                this.visibilityAdapter.resendClaimedFrameViews(player);
             }
         }, 20L);
     }
@@ -299,6 +366,8 @@ public final class PersonalDropManager implements Listener {
 
     private PersonalDrop spawnDrop(final PersonalDrop storedDrop, final Player owner, final Vector velocity) {
         Item item = storedDrop.spawnLocation().getWorld().dropItem(storedDrop.spawnLocation(), storedDrop.itemStack(), droppedItem -> {
+            // SQLite is the only persistent copy, including during chunk autosaves.
+            droppedItem.setPersistent(false);
             droppedItem.setOwner(owner.getUniqueId());
             droppedItem.setThrower(owner.getUniqueId());
             droppedItem.setCanMobPickup(false);
@@ -308,7 +377,11 @@ public final class PersonalDropManager implements Listener {
             droppedItem.setVelocity(velocity.clone());
         });
 
-        PersonalDrop activeDrop = storedDrop.withEntityId(item.getUniqueId());
+        if (!item.isValid()) {
+            item.remove();
+            throw new IllegalStateException("Personal drop spawn was cancelled.");
+        }
+        PersonalDrop activeDrop = storedDrop.activate(item.getUniqueId(), System.currentTimeMillis());
         try {
             this.storage.replacePersonalDrop(storedDrop.entityId(), activeDrop);
         } catch (RuntimeException exception) {
@@ -322,6 +395,8 @@ public final class PersonalDropManager implements Listener {
     }
 
     private void restoreDrops(final Player player) {
+        if (!isEnabled() || !player.isOnline()) return;
+        retryFailedWrites();
         for (PersonalDrop drop : this.storage.getDropsForOwner(
             player.getUniqueId(),
             PersonalDropState.ACTIVE,
@@ -329,11 +404,19 @@ public final class PersonalDropManager implements Listener {
             PersonalDropState.RECOVERED
         )) {
             UUID previousEntityId = drop.entityId();
+            if (this.activeDrops.containsKey(previousEntityId) || this.failedWrites.containsKey(previousEntityId)) continue;
             Item previousEntity = findItem(previousEntityId);
             if (previousEntity != null) {
                 previousEntity.remove();
             }
-            PersonalDrop restoredDrop = spawnDrop(drop.withState(PersonalDropState.ACTIVE), player);
+            PersonalDrop restoredDrop;
+            try {
+                restoredDrop = spawnDrop(drop, player);
+            } catch (RuntimeException exception) {
+                this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                    "Could not restore personal drop " + previousEntityId + ". It remains in storage.", exception);
+                continue;
+            }
             this.plugin.logAdvanced(
                 "Restored personal item drop: player=%s, sourceUuid=%s, previousEntityUuid=%s, dropEntityUuid=%s, "
                     + "location=%s, item=%s",
@@ -347,27 +430,20 @@ public final class PersonalDropManager implements Listener {
         }
     }
 
-    private void recoverDrops(final UUID ownerId, final boolean removeEntity) {
+    private void recoverDrops(final UUID ownerId) {
         for (PersonalDrop drop : List.copyOf(this.activeDrops.values())) {
             if (drop.ownerId().equals(ownerId)) {
-                recoverDrop(drop, removeEntity);
+                recoverDrop(drop, findItem(drop.entityId()));
             }
         }
     }
 
-    private void recoverDrop(final PersonalDrop drop, final boolean removeEntity) {
+    private void recoverDrop(final PersonalDrop active, final Item item) {
+        PersonalDrop drop = settlePickup(active).withState(PersonalDropState.RECOVERED);
         this.activeDrops.remove(drop.entityId());
-        this.storage.setPersonalDropState(drop.entityId(), PersonalDropState.RECOVERED);
-        if (this.visibilityAdapter != null) {
-            this.visibilityAdapter.unregisterEntity(drop.entityId());
-        }
-
-        if (removeEntity) {
-            Item item = findItem(drop.entityId());
-            if (item != null) {
-                item.remove();
-            }
-        }
+        if (item != null) item.remove();
+        if (this.visibilityAdapter != null) this.visibilityAdapter.unregisterEntity(drop.entityId());
+        persist(drop);
         this.plugin.logAdvanced(
             "Recovered personal item drop: ownerUuid=%s, sourceUuid=%s, dropEntityUuid=%s, location=%s, item=%s",
             drop.ownerId(),
@@ -384,7 +460,8 @@ public final class PersonalDropManager implements Listener {
             return;
         }
 
-        this.storage.removePersonalDrop(entityId);
+        this.pendingPickups.remove(entityId);
+        persist(drop.withState(PersonalDropState.PICKED_UP));
         if (this.visibilityAdapter != null) {
             this.visibilityAdapter.unregisterEntity(entityId);
         }
@@ -398,6 +475,25 @@ public final class PersonalDropManager implements Listener {
         );
     }
 
+    private void persist(final PersonalDrop drop) {
+        try {
+            if (drop.state() == PersonalDropState.PICKED_UP || drop.state() == PersonalDropState.EXPIRED) {
+                this.storage.removePersonalDrop(drop.entityId());
+            } else {
+                this.storage.savePersonalDrop(drop);
+            }
+            this.failedWrites.remove(drop.entityId());
+        } catch (RuntimeException failure) {
+            this.failedWrites.put(drop.entityId(), drop);
+            this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                "Could not persist personal drop " + drop.entityId() + ". Retaining latest state.", failure);
+        }
+    }
+
+    private void retryFailedWrites() {
+        for (PersonalDrop drop : List.copyOf(this.failedWrites.values())) persist(drop);
+    }
+
     private boolean hasActiveDrop(final UUID ownerId, final UUID sourceId) {
         for (PersonalDrop drop : this.activeDrops.values()) {
             if (drop.ownerId().equals(ownerId) && drop.lootSourceId().equals(sourceId)) {
@@ -408,6 +504,7 @@ public final class PersonalDropManager implements Listener {
     }
 
     private void expireTimedOutDrops() {
+        retryFailedWrites();
         long timeoutMillis = this.plugin.settings().personalDrops().timeoutSeconds() * 1000L;
         long now = System.currentTimeMillis();
         for (PersonalDrop drop : List.copyOf(this.activeDrops.values())) {
@@ -438,7 +535,8 @@ public final class PersonalDropManager implements Listener {
         if (this.plugin.settings().personalDrops().timeoutAction()
             == top.diaoyugan.perPlayerLoot.config.PluginSettings.TimeoutAction.EXPIRE) {
             this.activeDrops.remove(drop.entityId());
-            this.storage.removePersonalDrop(drop.entityId());
+            this.pendingPickups.remove(drop.entityId());
+            persist(drop.withState(PersonalDropState.EXPIRED));
             if (this.visibilityAdapter != null) {
                 this.visibilityAdapter.unregisterEntity(drop.entityId());
             }
@@ -458,7 +556,7 @@ public final class PersonalDropManager implements Listener {
             return;
         }
 
-        recoverDrop(drop, true);
+        recoverDrop(drop, findItem(drop.entityId()));
     }
 
     private Item findItem(final UUID entityId) {

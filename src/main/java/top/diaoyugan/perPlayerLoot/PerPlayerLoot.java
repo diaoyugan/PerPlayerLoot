@@ -23,6 +23,7 @@ import top.diaoyugan.perPlayerLoot.storage.LootStorage;
 public final class PerPlayerLoot extends JavaPlugin {
 
     private LootStorage lootStorage;
+    private LootListener lootListener;
     private PersonalEntityVisibilityAdapter visibilityAdapter;
     private PersonalDropManager personalDropManager;
     private AdvancedLogger advancedLogger;
@@ -48,7 +49,7 @@ public final class PerPlayerLoot extends JavaPlugin {
         this.personalDropManager.start();
         this.personalDropManager.restoreOnlinePlayerDrops();
 
-        LootListener lootListener = new LootListener(
+        this.lootListener = new LootListener(
             this,
             this.lootStorage
         );
@@ -80,14 +81,15 @@ public final class PerPlayerLoot extends JavaPlugin {
 
         registerCommand(
             "perplayerloot",
-            "Reload PerPlayerLoot or clean up orphaned container data.",
+            "Manage PerPlayerLoot and its database.",
             List.of("ppl"),
-            new PerPlayerLootCommand(this, lootListener)
+            new PerPlayerLootCommand(this, lootListener, this.lootStorage)
         );
     }
 
     @Override
     public void onDisable() {
+        if (this.lootListener != null) this.lootListener.close();
         if (this.personalDropManager != null) {
             this.personalDropManager.recoverAllActiveDrops();
             this.personalDropManager.close();

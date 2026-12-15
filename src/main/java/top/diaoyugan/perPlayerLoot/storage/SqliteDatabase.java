@@ -2,6 +2,7 @@ package top.diaoyugan.perPlayerLoot.storage;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -21,6 +22,7 @@ final class SqliteDatabase implements AutoCloseable {
     private final ExecutorService executor;
     private volatile Thread databaseThread;
     private volatile Connection connection;
+    private String openedPassword; // Only accessed by the database executor.
 
     SqliteDatabase(final File file, final Logger logger) {
         this.file = file;
@@ -40,6 +42,7 @@ final class SqliteDatabase implements AutoCloseable {
                 Connection opened = this.connections.open(this.file.toPath(), password);
                 try {
                     configure(opened, password);
+                    this.openedPassword = password == null || password.isBlank() ? "" : password;
                     this.connection = opened;
                 } catch (SQLException exception) {
                     try {
@@ -74,6 +77,17 @@ final class SqliteDatabase implements AutoCloseable {
             statement.execute("PRAGMA synchronous=NORMAL");
             statement.execute("PRAGMA busy_timeout=5000");
         }
+    }
+
+    CompletableFuture<Path> exportPlaintext() {
+        // Let committed writes already in the queue finish, then read independently in WAL mode.
+        return submit(connection -> this.openedPassword).thenApplyAsync(password -> {
+            try (var exporter = new SqliteConnections()) {
+                return exporter.exportPlaintext(this.file.toPath(), password);
+            } catch (SQLException | IOException exception) {
+                throw new CompletionException(exception);
+            }
+        }, task -> Thread.ofVirtual().name("PerPlayerLoot-Export").start(task));
     }
 
     Connection connection() {
@@ -132,16 +146,19 @@ final class SqliteDatabase implements AutoCloseable {
         try {
             result = transaction.execute(connection);
             connection.commit();
-        } catch (SQLException | RuntimeException exception) {
+        } catch (SQLException | RuntimeException | Error exception) {
             try {
                 connection.rollback();
             } catch (SQLException rollbackException) {
                 exception.addSuppressed(rollbackException);
+                discard(connection, exception);
+                throw exception;
             }
             try {
                 connection.setAutoCommit(previousAutoCommit);
             } catch (SQLException restoreException) {
                 exception.addSuppressed(restoreException);
+                discard(connection, exception);
             }
             throw exception;
         }
@@ -151,9 +168,19 @@ final class SqliteDatabase implements AutoCloseable {
         } catch (SQLException exception) {
             // COMMIT already succeeded. Report the connection-state problem without making
             // callers believe the durable transaction itself failed.
+            discard(connection, exception);
             this.logger.log(Level.SEVERE, "Could not restore SQLite auto-commit state after commit.", exception);
         }
         return result;
+    }
+
+    private void discard(final Connection broken, final Throwable failure) {
+        this.connection = null;
+        try {
+            broken.close();
+        } catch (SQLException closeException) {
+            failure.addSuppressed(closeException);
+        }
     }
 
     @Override public void close() {

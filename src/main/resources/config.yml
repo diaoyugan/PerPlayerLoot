@@ -8,6 +8,10 @@ config-version: 1
 # ==================== Natural loot containers ====================
 # Applies to chests, trapped chests, barrels, chest minecarts, and other containers with a vanilla loot table.
 
+# Include the container's original loot table seed when generating a player's inventory.
+# Both settings generate loot independently for each player. This only affects newly generated inventories.
+include-container-loot-table-seed: false
+
 # Whether natural loot containers are protected from destruction.
 # true: Enable protection and use allow-destroy-natural-loot-containers plus its permission.
 # false: Disable this protection completely. Players and environmental damage may destroy containers;

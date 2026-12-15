@@ -1,5 +1,5 @@
 [versions]
-paper-api = "26.2.build.+"
+paper-api = "26.2.build.135-stable"
 minecraft = "26.2"
 protocollib = "5.4.0"
 junit = "5.13.4"

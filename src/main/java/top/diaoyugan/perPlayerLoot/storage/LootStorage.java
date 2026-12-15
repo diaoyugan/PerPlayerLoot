@@ -1,6 +1,7 @@
 package top.diaoyugan.perPlayerLoot.storage;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -8,6 +9,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Collection;
 import java.util.Set;
@@ -74,6 +77,10 @@ public final class LootStorage {
         this.database.close();
     }
 
+    public CompletableFuture<Path> exportPlaintext() {
+        return this.database.exportPlaintext();
+    }
+
     /** Returns the stored blob on the DB executor; Bukkit item decoding stays on the caller thread. */
     public CompletableFuture<byte[]> getContainerInventoryDataAsync(
         final String containerKey,
@@ -98,50 +105,40 @@ public final class LootStorage {
         return contents;
     }
 
-    public void setContainerInventory(final String containerKey, final UUID playerId, final ItemStack[] contents) {
-        UUID entityId = entityIdFromContainerKey(containerKey);
-        StoredContainer storedContainer = entityId == null ? StoredContainer.fromKey(containerKey) : null;
-        byte[] serialized = ItemStackCodec.serializeItems(contents);
-        String sql = """
-            INSERT INTO container_inventories(container_key, player_uuid, contents)
-            VALUES(?, ?, ?)
-            ON CONFLICT(container_key, player_uuid) DO UPDATE SET
-                contents = excluded.contents
-            """;
-        this.database.transaction(database -> {
-            upsertContainerSource(database, containerKey, storedContainer, entityId);
-            try (PreparedStatement statement = database.prepareStatement(sql)) {
-                statement.setString(1, containerKey);
-                statement.setString(2, playerId.toString());
-                statement.setBytes(3, serialized);
-                statement.executeUpdate();
-            }
+    /** Serialize Bukkit items on the main thread, then commit all parts of the view together. */
+    public CompletableFuture<Void> setContainerInventoriesAsync(
+        final UUID playerId, final Map<String, ItemStack[]> parts
+    ) {
+        Map<String, byte[]> snapshot = new LinkedHashMap<>();
+        parts.forEach((key, items) -> snapshot.put(key, ItemStackCodec.serializeItems(items)));
+        return writeContainerSnapshot(playerId, snapshot);
+    }
+
+    CompletableFuture<Void> writeContainerSnapshot(final UUID playerId, final Map<String, byte[]> snapshot) {
+        return this.database.submitTransaction(database -> {
+            writeContainerSnapshot(database, playerId, snapshot);
             return null;
         });
     }
 
-    public CompletableFuture<Void> setContainerInventoryAsync(
-        final String containerKey,
-        final UUID playerId,
-        final ItemStack[] contents
-    ) {
-        UUID entityId = entityIdFromContainerKey(containerKey);
-        StoredContainer storedContainer = entityId == null ? StoredContainer.fromKey(containerKey) : null;
-        byte[] serialized = ItemStackCodec.serializeItems(contents);
-        return this.database.submitTransaction(database -> {
-            upsertContainerSource(database, containerKey, storedContainer, entityId);
-            try (PreparedStatement statement = database.prepareStatement("""
-                INSERT INTO container_inventories(container_key, player_uuid, contents)
-                VALUES(?, ?, ?)
-                ON CONFLICT(container_key, player_uuid) DO UPDATE SET contents = excluded.contents
-                """)) {
-                statement.setString(1, containerKey);
+    private static void writeContainerSnapshot(
+        final Connection database, final UUID playerId, final Map<String, byte[]> snapshot
+    ) throws SQLException {
+        try (PreparedStatement statement = database.prepareStatement("""
+            INSERT INTO container_inventories(container_key, player_uuid, contents)
+            VALUES(?, ?, ?)
+            ON CONFLICT(container_key, player_uuid) DO UPDATE SET contents = excluded.contents
+            """)) {
+            for (var part : snapshot.entrySet()) {
+                String key = part.getKey();
+                UUID entityId = entityIdFromContainerKey(key);
+                upsertContainerSource(database, key, entityId == null ? StoredContainer.fromKey(key) : null, entityId);
+                statement.setString(1, key);
                 statement.setString(2, playerId.toString());
-                statement.setBytes(3, serialized);
+                statement.setBytes(3, part.getValue());
                 statement.executeUpdate();
             }
-            return null;
-        });
+        }
     }
 
     public void removeContainerData(final String containerKey) {
@@ -203,10 +200,19 @@ public final class LootStorage {
         return this.claims.hasFrame(ChunkKey.of(frame.getLocation()), frame.getUniqueId(), playerId);
     }
 
-    /** Legacy migration path; historical frame locations are backfilled when their entities load. */
-    public void setClaimedFrame(final UUID frameId, final UUID playerId) {
-        this.database.execute(connection -> {
-            this.claims.setFrame(connection, frameId, playerId);
+    void importLegacyData(
+        final Map<UUID, Map<String, byte[]>> inventories,
+        final Map<UUID, List<UUID>> frameClaims,
+        final List<StoredPersonalDrop> drops
+    ) {
+        this.database.transaction(connection -> {
+            for (var player : inventories.entrySet()) {
+                writeContainerSnapshot(connection, player.getKey(), player.getValue());
+            }
+            for (var frame : frameClaims.entrySet()) {
+                for (UUID player : frame.getValue()) this.claims.setFrame(connection, frame.getKey(), player);
+            }
+            for (StoredPersonalDrop drop : drops) savePersonalDrop(connection, drop);
             return null;
         });
     }
@@ -312,6 +318,29 @@ public final class LootStorage {
 
     public void removeClaimChunkReadyListener(final java.util.function.Consumer<ChunkKey> listener) {
         this.claims.removeReadyListener(listener);
+    }
+
+    /** Older versions allowed the world to save entities. Keep their IDs even after replacement. */
+    public Set<UUID> legacyDropIds() {
+        return this.database.transaction(connection -> {
+            Set<UUID> ids = new HashSet<>();
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("""
+                    CREATE TABLE IF NOT EXISTS legacy_drop_entities AS
+                    SELECT entity_uuid FROM personal_drops
+                    """);
+                try (ResultSet rows = statement.executeQuery("SELECT entity_uuid FROM legacy_drop_entities")) {
+                    while (rows.next()) {
+                        try {
+                            ids.add(UUID.fromString(rows.getString(1)));
+                        } catch (IllegalArgumentException ignored) {
+                            // A malformed row cannot match an entity.
+                        }
+                    }
+                }
+            }
+            return ids;
+        });
     }
 
     public void savePersonalDrop(final PersonalDrop drop) {
@@ -814,7 +843,7 @@ public final class LootStorage {
         return containers;
     }
 
-    private record StoredPersonalDrop(
+    record StoredPersonalDrop(
         String entityId,
         String ownerId,
         String lootSourceId,
@@ -829,14 +858,18 @@ public final class LootStorage {
         String state
     ) {
         private static StoredPersonalDrop from(final PersonalDrop drop) {
+            World world = drop.spawnLocation().getWorld();
+            return from(drop, world == null ? null : world.getUID());
+        }
+
+        static StoredPersonalDrop from(final PersonalDrop drop, final UUID worldId) {
             Location location = drop.spawnLocation();
-            World world = location.getWorld();
             return new StoredPersonalDrop(
                 drop.entityId().toString(),
                 drop.ownerId().toString(),
                 drop.lootSourceId().toString(),
                 ItemStackCodec.serializeItem(drop.itemStack()),
-                world == null ? null : world.getUID().toString(),
+                worldId == null ? null : worldId.toString(),
                 location.getX(),
                 location.getY(),
                 location.getZ(),

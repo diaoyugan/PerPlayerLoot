@@ -65,6 +65,20 @@ class SqliteDatabaseTest {
     }
 
     @Test
+    void rollbackFailureDiscardsConnectionWithoutRestoringAutoCommit() throws Exception {
+        try (SqliteDatabase database = openClaimDatabase()) {
+            var failure = assertThrows(IllegalStateException.class, () -> database.transaction(connection -> {
+                connection.close();
+                throw new java.sql.SQLException("lost connection");
+            }));
+            assertEquals("lost connection", failure.getCause().getMessage());
+            assertEquals(1, failure.getCause().getSuppressed().length);
+            var unavailable = assertThrows(IllegalStateException.class, () -> database.execute(connection -> true));
+            assertEquals("Loot storage is not loaded.", unavailable.getMessage());
+        }
+    }
+
+    @Test
     void serializesSubmittedOperationsOnOneDatabaseThread() throws Exception {
         try (SqliteDatabase database = openClaimDatabase()) {
             Set<Thread> threads = ConcurrentHashMap.newKeySet();

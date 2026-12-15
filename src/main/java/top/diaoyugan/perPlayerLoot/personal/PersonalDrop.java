@@ -29,16 +29,21 @@ public record PersonalDrop(
         return this.spawnLocation.clone();
     }
 
-    PersonalDrop withEntityId(final UUID newEntityId) {
+    PersonalDrop activate(final UUID newEntityId, final long now) {
         return new PersonalDrop(
             newEntityId,
             this.ownerId,
             this.lootSourceId,
             this.itemStack,
             this.spawnLocation,
-            this.creationTimestamp,
-            this.state
+            now,
+            PersonalDropState.ACTIVE
         );
+    }
+
+    PersonalDrop withItem(final ItemStack remaining) {
+        return new PersonalDrop(this.entityId, this.ownerId, this.lootSourceId, remaining,
+            this.spawnLocation, this.creationTimestamp, this.state);
     }
 
     PersonalDrop withState(final PersonalDropState newState) {

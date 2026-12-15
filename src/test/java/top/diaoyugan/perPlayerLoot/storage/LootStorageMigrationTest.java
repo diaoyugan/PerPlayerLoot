@@ -1,5 +1,7 @@
 package top.diaoyugan.perPlayerLoot.storage;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,15 +61,7 @@ class LootStorageMigrationTest {
             }
         }
 
-        PerPlayerLoot plugin = mock(PerPlayerLoot.class);
-        when(plugin.getDataFolder()).thenReturn(this.temporaryDirectory.toFile());
-        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
-        PluginSettings settings = mock(PluginSettings.class);
-        when(settings.database()).thenReturn(new PluginSettings.Database(""));
-        when(plugin.settings()).thenReturn(settings);
-
-        LootStorage storage = new LootStorage(plugin);
-        storage.load();
+        LootStorage storage = openStorage();
         storage.save();
 
         try (var connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFile)) {
@@ -92,5 +86,76 @@ class LootStorageMigrationTest {
                 assertEquals(3, rows.getInt(1));
             }
         }
+    }
+
+    @Test
+    void doubleChestFailureRollsBackBothHalvesAndRetryCommitsTogether() throws Exception {
+        LootStorage storage = openStorage();
+        UUID player = UUID.randomUUID();
+        UUID world = UUID.randomUUID();
+        String left = world + ";0;64;0";
+        String right = world + ";1;64;0";
+        var parts = new java.util.LinkedHashMap<String, byte[]>();
+        parts.put(left, new byte[] {1});
+        parts.put(right, new byte[] {2});
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + this.temporaryDirectory.resolve("loot-data.sqlite"));
+             var statement = connection.createStatement()) {
+            storage.writeContainerSnapshot(player, parts).join();
+            statement.execute("CREATE TRIGGER fail_right BEFORE INSERT ON container_inventories "
+                + "WHEN NEW.container_key = '" + right + "' BEGIN SELECT RAISE(ABORT, 'fail second half'); END");
+            parts.put(left, new byte[] {3});
+            parts.put(right, new byte[] {4});
+            assertThrows(java.util.concurrent.CompletionException.class,
+                () -> storage.writeContainerSnapshot(player, parts).join());
+            assertArrayEquals(new byte[] {1}, storage.getContainerInventoryDataAsync(left, player).join());
+            assertArrayEquals(new byte[] {2}, storage.getContainerInventoryDataAsync(right, player).join());
+            statement.execute("DROP TRIGGER fail_right");
+            storage.writeContainerSnapshot(player, parts).join();
+            assertArrayEquals(new byte[] {3}, storage.getContainerInventoryDataAsync(left, player).join());
+            assertArrayEquals(new byte[] {4}, storage.getContainerInventoryDataAsync(right, player).join());
+        } finally {
+            storage.save();
+        }
+    }
+
+    @Test
+    void legacyImportRollsBackInventoryIfLaterClaimFails() throws Exception {
+        UUID player = UUID.randomUUID();
+        UUID frame = UUID.randomUUID();
+        String key = UUID.randomUUID() + ";4;64;4";
+        var inventories = java.util.Map.of(player, java.util.Map.of(key, new byte[] {1}));
+        var claims = java.util.Map.of(frame, java.util.List.of(player));
+        LootStorage storage = openStorage();
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + this.temporaryDirectory.resolve("loot-data.sqlite"));
+             var statement = connection.createStatement()) {
+            statement.execute("""
+                CREATE TRIGGER fail_claim BEFORE INSERT ON frame_claims
+                BEGIN SELECT RAISE(ABORT, 'fail legacy claim'); END
+                """);
+            assertThrows(IllegalStateException.class, () -> storage.importLegacyData(inventories, claims, java.util.List.of()));
+            assertFalse(storage.hasAnyData());
+            statement.execute("DROP TRIGGER fail_claim");
+            storage.importLegacyData(inventories, claims, java.util.List.of());
+            assertArrayEquals(new byte[] {1}, storage.getContainerInventoryDataAsync(key, player).join());
+            try (var rows = statement.executeQuery("SELECT frame_uuid FROM frame_claims")) {
+                assertTrue(rows.next());
+                assertEquals(frame.toString(), rows.getString(1));
+            }
+        } finally {
+            storage.save();
+        }
+    }
+
+    private LootStorage openStorage() {
+        PerPlayerLoot plugin = mock(PerPlayerLoot.class);
+        when(plugin.getDataFolder()).thenReturn(this.temporaryDirectory.toFile());
+        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
+        PluginSettings settings = mock(PluginSettings.class);
+        when(settings.database()).thenReturn(new PluginSettings.Database(""));
+        when(plugin.settings()).thenReturn(settings);
+
+        LootStorage storage = new LootStorage(plugin);
+        storage.load();
+        return storage;
     }
 }

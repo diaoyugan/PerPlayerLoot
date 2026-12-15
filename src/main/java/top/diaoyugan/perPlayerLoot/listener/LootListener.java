@@ -1,14 +1,15 @@
 package top.diaoyugan.perPlayerLoot.listener;
 
-import java.util.Arrays;
+import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.bukkit.Bukkit;
@@ -39,7 +40,9 @@ import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.inventory.HopperInventorySearchEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
@@ -81,6 +84,8 @@ public final class LootListener implements Listener {
     private final LootStorage storage;
     private final NamespacedKey lootContainerTableKey;
     private final NamespacedKey lootContainerSeedKey;
+    private final InventorySaves saves;
+    private final Map<PerPlayerLootInventoryHolder, Inventory> dirtyViews = new HashMap<>();
     private final Map<String, Integer> openContainerCounts = new HashMap<>();
     private final Map<ChunkKey, Long> containerCleanupGenerations = new HashMap<>();
     private final Map<ChunkKey, Set<String>> loadedContainerSources = new HashMap<>();
@@ -94,6 +99,7 @@ public final class LootListener implements Listener {
     ) {
         this.plugin = plugin;
         this.storage = storage;
+        this.saves = new InventorySaves(storage, plugin.getLogger());
         this.lootContainerTableKey = new NamespacedKey(plugin, "loot_container_table");
         this.lootContainerSeedKey = new NamespacedKey(plugin, "loot_container_seed");
     }
@@ -153,7 +159,6 @@ public final class LootListener implements Listener {
         }
 
         if (canDestroyNaturalLootContainer(event.getPlayer())) {
-            closeVirtualContainerViews(containerKey);
             removeStoredContainerData(containerKey, event.getBlock().getLocation());
             this.plugin.logAdvanced(
                 "Natural loot container destroyed: player=%s, block=%s, sourceKey=%s, location=%s; personal data removed",
@@ -354,13 +359,12 @@ public final class LootListener implements Listener {
                 List<String> orphanKeys = new java.util.ArrayList<>();
                 for (StoredContainer container : containers) {
                     World world = Bukkit.getWorld(container.worldId());
-                    if (world == null) {
-                        orphanKeys.add(container.containerKey());
-                    } else if (world.isChunkLoaded(container.chunkX(), container.chunkZ())
+                    if (world != null && world.isChunkLoaded(container.chunkX(), container.chunkZ())
                         && isOrphanContainerData(world, container)) {
                         orphanKeys.add(container.containerKey());
                     }
                 }
+                orphanKeys.forEach(this::closeVirtualContainerViews);
                 this.storage.removeContainerDataAsync(orphanKeys).whenComplete((ignored, deleteFailure) -> {
                     if (!this.plugin.isEnabled()) return;
                     Bukkit.getScheduler().runTask(
@@ -419,6 +423,7 @@ public final class LootListener implements Listener {
             if (isOrphanContainerData(world, container)) orphanKeys.add(container.containerKey());
         }
         if (orphanKeys.isEmpty()) return;
+        orphanKeys.forEach(this::closeVirtualContainerViews);
         this.storage.removeContainerDataAsync(orphanKeys).whenComplete((ignored, failure) -> {
             if (failure != null) {
                 this.plugin.getLogger().log(
@@ -449,50 +454,61 @@ public final class LootListener implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryClick(final InventoryClickEvent event) {
+        // Shift-clicks and collect-to-cursor can change the top inventory from the bottom.
+        markDirty(event.getView().getTopInventory());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryDrag(final InventoryDragEvent event) {
+        markDirty(event.getView().getTopInventory());
+    }
+
+    private void markDirty(final Inventory inventory) {
+        if (inventory.getHolder() instanceof PerPlayerLootInventoryHolder holder) {
+            this.dirtyViews.put(holder, inventory);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onTickEnd(final ServerTickEndEvent event) {
+        // Inventory events run before vanilla changes the slots. Coalesce clicks in the same tick.
+        this.dirtyViews.forEach((holder, inventory) -> this.saves.save(holder, inventory.getContents()));
+        this.dirtyViews.clear();
+        this.saves.tick(event.getTickNumber() % 100 == 0);
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInventoryClose(final InventoryCloseEvent event) {
-        if (!(event.getInventory().getHolder() instanceof PerPlayerLootInventoryHolder holder)) {
-            return;
+        if (!(event.getInventory().getHolder() instanceof PerPlayerLootInventoryHolder holder)) return;
+        this.dirtyViews.remove(holder);
+        ItemStack[] contents = event.getInventory().getContents();
+        this.saves.save(holder, contents);
+        if (this.plugin.isAdvancedLoggingEnabled()) {
+            this.plugin.logAdvanced("Queued personal loot inventory: player=%s, sources=%s, slots=%d, items=[%s]",
+                LogDescriptions.player(event.getPlayer().getName(), holder.playerId()),
+                holder.parts().stream().map(InventoryPart::containerKey).toList(),
+                contents.length, LogDescriptions.items(contents));
         }
-
-        ItemStack[] combinedContents = event.getInventory().getContents();
-        String playerName = event.getPlayer().getName();
         for (InventoryPart part : holder.parts()) {
-            ItemStack[] contents = Arrays.copyOfRange(
-                combinedContents,
-                part.offset(),
-                part.offset() + part.size()
-            );
-            this.storage.setContainerInventoryAsync(part.containerKey(), holder.playerId(), contents)
-                .whenComplete((ignored, failure) -> {
-                    if (failure != null) {
-                        this.plugin.getLogger().log(
-                            java.util.logging.Level.SEVERE,
-                            "Could not save personal loot inventory " + part.containerKey() + ".",
-                            failure
-                        );
-                    } else {
-                        runOnMain(() -> {
-                            if (part.location() != null) {
-                                rememberLoadedContainerSource(part.location(), part.containerKey());
-                            }
-                            if (this.plugin.isAdvancedLoggingEnabled()) {
-                                this.plugin.logAdvanced(
-                                    "Saved personal loot inventory: player=%s, sourceKey=%s, location=%s, slots=%d, items=[%s]",
-                                    LogDescriptions.player(playerName, holder.playerId()),
-                                    part.containerKey(),
-                                    LogDescriptions.location(part.location()),
-                                    part.size(),
-                                    LogDescriptions.items(contents)
-                                );
-                            }
-                        });
-                    }
-                });
             if (part.location() != null) {
+                rememberLoadedContainerSource(part.location(), part.containerKey());
                 closeContainerLid(part.containerKey(), part.location());
             }
         }
+    }
+
+    public void close() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            Inventory top = player.getOpenInventory().getTopInventory();
+            if (top.getHolder() instanceof PerPlayerLootInventoryHolder holder) {
+                this.saves.save(holder, top.getContents());
+                player.closeInventory();
+            }
+        }
+        this.dirtyViews.clear();
+        this.saves.flush();
     }
 
     void openMinecartContainer(
@@ -505,11 +521,7 @@ public final class LootListener implements Listener {
         long openGeneration = beginContainerOpen(player);
         loadOrGenerate(
             player,
-            containerKey,
-            minecart.getLocation(),
-            lootTable,
-            size,
-            "CHEST_MINECART entityUuid=" + minecart.getUniqueId(),
+            List.of(new LootSource(containerKey, minecart.getLocation(), lootTable, minecart.getSeed(), size)),
             () -> isCurrentContainerOpen(player, openGeneration) && canStillOpen(player, minecart.getLocation())
                 && minecart.isValid() && isManagedNaturalLootMinecart(minecart),
             contents -> {
@@ -537,7 +549,7 @@ public final class LootListener implements Listener {
 
         int size = container.getInventory().getSize();
         long openGeneration = beginContainerOpen(player);
-        loadOrGeneratePart(player, part, size, () -> isCurrentContainerOpen(player, openGeneration)
+        loadOrGenerate(player, List.of(part.source(size)), () -> isCurrentContainerOpen(player, openGeneration)
             && canStillOpen(player, block.getLocation())
             && isManagedNaturalLootContainer(block.getState()),
             contents -> {
@@ -559,148 +571,114 @@ public final class LootListener implements Listener {
     }
 
     private void openNaturalDoubleChest(final Player player, final List<LootContainerPart> parts) {
-        ItemStack[][] loaded = new ItemStack[parts.size()][];
-        AtomicInteger remaining = new AtomicInteger(parts.size());
         long openGeneration = beginContainerOpen(player);
         BooleanSupplier valid = () -> isCurrentContainerOpen(player, openGeneration)
             && canStillOpen(player, parts.getFirst().block().getLocation())
             && parts.stream().allMatch(part -> isManagedNaturalLootContainer(part.block().getState()));
-        for (int index = 0; index < parts.size(); index++) {
-            int partIndex = index;
-            loadOrGeneratePart(player, parts.get(index), 27, valid, contents -> {
-                loaded[partIndex] = contents;
-                if (remaining.decrementAndGet() != 0 || !valid.getAsBoolean()) return;
-                PerPlayerLootInventoryHolder holder = new PerPlayerLootInventoryHolder(
-                    player.getUniqueId(),
-                    List.of(
-                        new InventoryPart(parts.get(0).containerKey(), parts.get(0).block().getLocation(), 0, 27),
-                        new InventoryPart(parts.get(1).containerKey(), parts.get(1).block().getLocation(), 27, 27)
-                    )
-                );
-                Component customName = customName(parts.get(0).block());
-                if (customName == null) customName = customName(parts.get(1).block());
-                Inventory combined = customName == null
-                    ? Bukkit.createInventory(holder, 54, Component.translatable("container.chestDouble"))
-                    : Bukkit.createInventory(holder, 54, customName);
-                for (int loadedIndex = 0; loadedIndex < loaded.length; loadedIndex++) {
-                    for (int slot = 0; slot < loaded[loadedIndex].length; slot++) {
-                        combined.setItem(loadedIndex * 27 + slot, loaded[loadedIndex][slot]);
-                    }
-                }
-                player.openInventory(combined);
-                for (LootContainerPart loadedPart : parts) {
-                    openContainerLid(loadedPart.containerKey(), loadedPart.block().getLocation());
-                }
-            });
-        }
-    }
-
-    private void loadOrGeneratePart(
-        final Player player,
-        final LootContainerPart part,
-        final int size,
-        final BooleanSupplier sourceValid,
-        final Consumer<ItemStack[]> completion
-    ) {
-        loadOrGenerate(
-            player,
-            part.containerKey(),
-            part.block().getLocation(),
-            part.lootTable(),
-            size,
-            part.block().getType().name(),
-            sourceValid,
-            completion
-        );
+        loadOrGenerate(player, parts.stream().map(part -> part.source(27)).toList(), valid, contents -> {
+            PerPlayerLootInventoryHolder holder = new PerPlayerLootInventoryHolder(
+                player.getUniqueId(),
+                List.of(
+                    new InventoryPart(parts.get(0).containerKey(), parts.get(0).block().getLocation(), 0, 27),
+                    new InventoryPart(parts.get(1).containerKey(), parts.get(1).block().getLocation(), 27, 27)
+                )
+            );
+            Component customName = customName(parts.get(0).block());
+            if (customName == null) customName = customName(parts.get(1).block());
+            Inventory combined = customName == null
+                ? Bukkit.createInventory(holder, 54, Component.translatable("container.chestDouble"))
+                : Bukkit.createInventory(holder, 54, customName);
+            combined.setContents(contents);
+            player.openInventory(combined);
+            for (LootContainerPart loadedPart : parts) {
+                openContainerLid(loadedPart.containerKey(), loadedPart.block().getLocation());
+            }
+        });
     }
 
     private void loadOrGenerate(
         final Player player,
-        final String containerKey,
-        final Location location,
-        final LootTable lootTable,
-        final int size,
-        final String sourceDescription,
+        final List<LootSource> sources,
         final BooleanSupplier sourceValid,
         final Consumer<ItemStack[]> completion
     ) {
         UUID playerId = player.getUniqueId();
-        this.storage.getContainerInventoryDataAsync(containerKey, playerId).whenComplete((serialized, readFailure) ->
+        InventoryHolder current = player.getOpenInventory().getTopInventory().getHolder();
+        for (LootSource source : sources) {
+            if (this.saves.blocksOpen(playerId, source.key())) return;
+            if (current instanceof PerPlayerLootInventoryHolder open
+                && open.parts().stream().anyMatch(part -> part.containerKey().equals(source.key()))) return;
+        }
+        var reads = sources.stream()
+            .map(source -> this.storage.getContainerInventoryDataAsync(source.key(), playerId))
+            .toList();
+        CompletableFuture.allOf(reads.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) ->
             runOnMain(() -> {
-                if (readFailure != null) {
-                    this.plugin.getLogger().log(
-                        java.util.logging.Level.SEVERE,
-                        "Could not load personal loot inventory " + containerKey + ".",
-                        readFailure
-                    );
+                if (failure != null) {
+                    this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                        "Could not load personal loot inventories for " + playerId, failure);
                     return;
                 }
                 if (!sourceValid.getAsBoolean()) return;
-                if (serialized != null) {
+                ItemStack[] combined = new ItemStack[sources.stream().mapToInt(LootSource::size).sum()];
+                Map<String, ItemStack[]> generated = new LinkedHashMap<>();
+                boolean includeLootSeed = this.plugin.settings().includeContainerLootTableSeed();
+                int offset = 0;
+                for (int i = 0; i < sources.size(); i++) {
+                    LootSource source = sources.get(i);
+                    byte[] serialized = reads.get(i).join();
                     ItemStack[] contents;
-                    try {
-                        contents = this.storage.decodeContainerInventory(serialized, size);
-                    } catch (RuntimeException exception) {
-                        this.plugin.getLogger().log(
-                            java.util.logging.Level.SEVERE,
-                            "Could not decode personal loot inventory " + containerKey + ".",
-                            exception
+                    if (serialized == null) {
+                        Inventory inventory = Bukkit.createInventory(null, source.size());
+                        source.table().fillInventory(
+                            inventory,
+                            new Random(seed(source.key(), playerId, source.lootSeed(), includeLootSeed)),
+                            new LootContext.Builder(source.location()).killer(player).build()
                         );
-                        return;
+                        contents = inventory.getContents();
+                        generated.put(source.key(), contents);
+                    } else {
+                        try {
+                            contents = this.storage.decodeContainerInventory(serialized, source.size());
+                        } catch (RuntimeException exception) {
+                            this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                                "Could not decode personal loot inventory " + source.key(), exception);
+                            return;
+                        }
                     }
-            if (this.plugin.isAdvancedLoggingEnabled()) {
-                this.plugin.logAdvanced(
-                    "Opened stored personal loot inventory: player=%s, source=%s, sourceKey=%s, location=%s, "
-                        + "lootTable=%s, slots=%d, items=[%s]",
-                    LogDescriptions.player(player),
-                    sourceDescription,
-                    containerKey,
-                    LogDescriptions.location(location),
-                    lootTable.getKey(),
-                    size,
-                    LogDescriptions.items(contents)
-                );
-            }
-                    completion.accept(contents);
+                    System.arraycopy(contents, 0, combined, offset, source.size());
+                    offset += source.size();
+                    if (this.plugin.isAdvancedLoggingEnabled()) {
+                        this.plugin.logAdvanced(
+                            "%s personal loot inventory: player=%s, sourceKey=%s, location=%s, lootTable=%s, slots=%d, items=[%s]",
+                            serialized == null ? "Generated" : "Loaded", LogDescriptions.player(player),
+                            source.key(), LogDescriptions.location(source.location()), source.table().getKey(),
+                            source.size(), LogDescriptions.items(contents)
+                        );
+                    }
+                }
+                if (!sourceValid.getAsBoolean()) return;
+                if (generated.isEmpty()) {
+                    completion.accept(combined);
                     return;
                 }
-
-                Inventory generated = Bukkit.createInventory(null, size);
-                lootTable.fillInventory(
-                    generated,
-                    new Random(seed(containerKey, playerId)),
-                    new LootContext.Builder(location).killer(player).build()
-                );
-                ItemStack[] contents = generated.getContents();
-                this.storage.setContainerInventoryAsync(containerKey, playerId, contents)
-                    .whenComplete((ignored, writeFailure) -> runOnMain(() -> {
+                // Both halves must be durable before the first viewer can take anything.
+                this.storage.setContainerInventoriesAsync(playerId, generated).whenComplete((result, writeFailure) ->
+                    runOnMain(() -> {
                         if (writeFailure != null) {
-                            this.plugin.getLogger().log(
-                                java.util.logging.Level.SEVERE,
-                                "Could not create personal loot inventory " + containerKey + ".",
-                                writeFailure
-                            );
+                            this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                                "Could not create personal loot inventories " + generated.keySet(), writeFailure);
                             return;
                         }
                         if (!sourceValid.getAsBoolean()) return;
-                        if (!containerKey.startsWith("entity;")) {
-                            rememberLoadedContainerSource(location, containerKey);
+                        for (LootSource source : sources) {
+                            if (!source.key().startsWith("entity;")) {
+                                rememberLoadedContainerSource(source.location(), source.key());
+                            }
                         }
-                        if (this.plugin.isAdvancedLoggingEnabled()) {
-                            this.plugin.logAdvanced(
-                "Created personal loot inventory: player=%s, source=%s, sourceKey=%s, location=%s, "
-                    + "lootTable=%s, slots=%d, items=[%s]",
-                LogDescriptions.player(player),
-                sourceDescription,
-                containerKey,
-                LogDescriptions.location(location),
-                lootTable.getKey(),
-                size,
-                LogDescriptions.items(contents)
-            );
-                        }
-                        completion.accept(contents);
-                    }));
+                        completion.accept(combined);
+                    })
+                );
             })
         );
     }
@@ -770,6 +748,7 @@ public final class LootListener implements Listener {
                 player.closeInventory();
             }
         }
+        this.saves.forget(containerKey);
     }
 
     private boolean isProtectedLootContainerInventory(final Inventory inventory) {
@@ -912,7 +891,7 @@ public final class LootListener implements Listener {
             return null;
         }
         tagLootContainer(state, lootTable);
-        return new LootContainerPart(block, lootTable, containerKey(block.getLocation()));
+        return new LootContainerPart(block, lootTable, lootable.getSeed(), containerKey(block.getLocation()));
     }
 
     private boolean isManagedNaturalLootContainer(final BlockState state) {
@@ -994,6 +973,7 @@ public final class LootListener implements Listener {
         }
         minecart.getPersistentDataContainer().remove(this.lootContainerTableKey);
         minecart.getPersistentDataContainer().remove(this.lootContainerSeedKey);
+        closeVirtualContainerViews(containerKey);
         this.storage.removeContainerData(containerKey);
     }
 
@@ -1038,7 +1018,6 @@ public final class LootListener implements Listener {
         String containerKey = containerKey(block.getLocation());
         if (isManagedNaturalLootContainer(state)
             || hasLoadedContainerSource(block.getLocation(), containerKey)) {
-            closeVirtualContainerViews(containerKey);
             removeStoredContainerData(containerKey, block.getLocation());
             this.plugin.logAdvanced(
                 "Natural loot container removed by explosion: block=%s, sourceKey=%s, location=%s; personal data removed",
@@ -1119,6 +1098,7 @@ public final class LootListener implements Listener {
     }
 
     private void removeStoredContainerData(final String containerKey, final Location location) {
+        closeVirtualContainerViews(containerKey);
         this.storage.removeContainerDataAsync(List.of(containerKey)).whenComplete((ignored, failure) -> {
             if (failure != null) {
                 this.plugin.getLogger().log(
@@ -1146,8 +1126,9 @@ public final class LootListener implements Listener {
         return "entity;" + entityId;
     }
 
-    private static long seed(final String containerKey, final UUID playerId) {
+    static long seed(final String containerKey, final UUID playerId, final long lootSeed, final boolean includeLootSeed) {
         long result = 1125899906842597L;
+        if (includeLootSeed) result ^= lootSeed ^ (lootSeed >>> 32);
         result = 31 * result + containerKey.hashCode();
         result = 31 * result + playerId.getMostSignificantBits();
         result = 31 * result + playerId.getLeastSignificantBits();
@@ -1183,11 +1164,18 @@ public final class LootListener implements Listener {
     ) {
     }
 
+    private record LootSource(String key, Location location, LootTable table, long lootSeed, int size) {
+    }
+
     private record LootContainerPart(
         Block block,
         LootTable lootTable,
+        long lootSeed,
         String containerKey
     ) {
+        LootSource source(final int size) {
+            return new LootSource(this.containerKey, this.block.getLocation(), this.lootTable, this.lootSeed, size);
+        }
     }
 }
 
