@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class SqliteEncryptionTest {
-    private static final String PASSWORD = "don't lose 杩欐妸閽ュ寵";
+    private static final String PASSWORD = "don't lose 这把钥匙";
     @TempDir Path directory;
 
     @Test
