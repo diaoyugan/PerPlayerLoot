@@ -1,7 +1,7 @@
 package top.diaoyugan.perPlayerLoot;
 
 import java.util.List;
-import org.bukkit.NamespacedKey;
+import java.util.logging.Level;
 import org.bukkit.plugin.java.JavaPlugin;
 import top.diaoyugan.perPlayerLoot.command.PerPlayerLootCommand;
 import top.diaoyugan.perPlayerLoot.config.ConfigUpdater;
@@ -89,22 +89,22 @@ public final class PerPlayerLoot extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (this.lootListener != null) this.lootListener.close();
+        if (this.lootListener != null) shutdown("container inventories", this.lootListener::close);
         if (this.personalDropManager != null) {
-            this.personalDropManager.recoverAllActiveDrops();
-            this.personalDropManager.close();
+            shutdown("personal drop maintenance", this.personalDropManager::close);
+            shutdown("personal drops", this.personalDropManager::recoverAllActiveDrops);
         }
-        if (this.brushableLootListener != null) {
-            this.brushableLootListener.close();
-        }
-        if (this.visibilityAdapter != null) {
-            this.visibilityAdapter.close();
-        }
-        if (this.lootStorage != null) {
-            this.lootStorage.save();
-        }
-        if (this.advancedLogger != null) {
-            this.advancedLogger.close();
+        if (this.brushableLootListener != null) shutdown("archaeology", this.brushableLootListener::close);
+        if (this.visibilityAdapter != null) shutdown("entity visibility", this.visibilityAdapter::close);
+        if (this.lootStorage != null) shutdown("loot storage", this.lootStorage::save);
+        if (this.advancedLogger != null) shutdown("advanced logging", this.advancedLogger::close);
+    }
+
+    private void shutdown(final String component, final Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | LinkageError failure) {
+            getLogger().log(Level.SEVERE, "Could not shut down " + component, failure);
         }
     }
 

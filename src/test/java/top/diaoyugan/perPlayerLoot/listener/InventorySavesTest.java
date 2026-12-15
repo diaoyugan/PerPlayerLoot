@@ -85,6 +85,36 @@ class InventorySavesTest {
     }
 
     @Test
+    void unchangedContentsDoNotSubmitAnotherWrite() {
+        InventorySaves saves = queue();
+        when(this.storage.setContainerInventoriesAsync(eq(this.owner), anyMap()))
+            .thenReturn(CompletableFuture.completedFuture(null));
+        this.holder.rememberContents(new ItemStack[2]);
+        saves.save(this.holder, new ItemStack[2]);
+
+        ItemStack changed = mock(ItemStack.class);
+        when(changed.clone()).thenReturn(changed);
+        saves.save(this.holder, new ItemStack[] {changed, null});
+        saves.tick(false);
+        saves.save(this.holder, new ItemStack[] {changed, null});
+
+        verify(this.storage, times(1)).setContainerInventoriesAsync(eq(this.owner), anyMap());
+    }
+
+    @Test
+    void shutdownStagesSnapshotsThatStillFailAfterRetry() {
+        InventorySaves saves = queue();
+        when(this.storage.setContainerInventoriesAsync(eq(this.owner), anyMap()))
+            .thenReturn(CompletableFuture.failedFuture(new IllegalStateException()));
+        saves.save(this.holder, new ItemStack[2]);
+
+        saves.flush();
+
+        verify(this.storage, times(2)).setContainerInventoriesAsync(eq(this.owner), anyMap());
+        verify(this.storage).retainUnsavedInventories(eq(this.owner), anyMap());
+    }
+
+    @Test
     void onlyEnabledLootSeedsAffectTheOriginalPlayerSequence() {
         long previous = 31 * (31 * (31 * 1125899906842597L + "left".hashCode())
             + this.owner.getMostSignificantBits()) + this.owner.getLeastSignificantBits();

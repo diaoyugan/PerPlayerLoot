@@ -9,6 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -79,6 +82,16 @@ class SqliteEncryptionTest {
             assertClaim(database);
         }
         assertProtected();
+    }
+
+    @Test
+    void emergencySnapshotUsesTheLiveDatabasePassword() throws Exception {
+        var file = new RecoveryFile(this.directory.resolve("loot-recovery.sqlite"));
+        UUID player = UUID.randomUUID();
+        file.write(PASSWORD, new RecoveryFile.Snapshot(Map.of(player, Map.of("chest", new byte[] {42})), List.of()));
+        assertThrows(SQLException.class, () -> file.read(""));
+        assertThrows(SQLException.class, () -> file.read("wrong"));
+        assertArrayEquals(new byte[] {42}, file.read(PASSWORD).inventories().get(player).get("chest"));
     }
 
     private void assertProtected() throws Exception {

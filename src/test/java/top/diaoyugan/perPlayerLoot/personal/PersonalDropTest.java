@@ -20,7 +20,7 @@ class PersonalDropTest {
         UUID id = UUID.randomUUID();
         PersonalDrop recovered = new PersonalDrop(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
             item, new Location(null, 0, 0, 0), 1L, PersonalDropState.RECOVERED);
-        PersonalDrop active = recovered.activate(id, 1000L).withItem(remainder);
+        PersonalDrop active = recovered.activate(id, 1000L, recovered.spawnLocation()).withItem(remainder);
         assertEquals(PersonalDropState.ACTIVE, active.state());
         assertEquals(id, active.entityId());
         assertEquals(1000L, active.creationTimestamp());

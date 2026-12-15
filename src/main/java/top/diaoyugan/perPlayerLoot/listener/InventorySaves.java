@@ -22,7 +22,8 @@ final class InventorySaves {
         this.logger = logger;
     }
 
-    void save(final PerPlayerLootInventoryHolder holder, final ItemStack[] contents) {
+    boolean save(final PerPlayerLootInventoryHolder holder, final ItemStack[] contents) {
+        if (holder.hasSameContents(contents)) return false;
         Map<String, ItemStack[]> parts = new LinkedHashMap<>();
         for (InventoryPart part : holder.parts()) {
             ItemStack[] items = new ItemStack[part.size()];
@@ -32,7 +33,9 @@ final class InventorySaves {
             }
             parts.put(part.containerKey(), items);
         }
+        holder.rememberContents(contents);
         submit(holder, parts);
+        return true;
     }
 
     private void submit(final PerPlayerLootInventoryHolder holder, final Map<String, ItemStack[]> parts) {
@@ -76,9 +79,14 @@ final class InventorySaves {
         // The SQLite executor completes these futures without a main-thread callback.
         for (Save save : this.pending.values()) save.write.handle((result, failure) -> null).join();
         tick(true);
-        for (Save save : this.pending.values()) {
+        for (var entry : this.pending.entrySet()) {
+            Save save = entry.getValue();
             if (!save.write.handle((result, failure) -> failure == null).join()) {
-                this.logger.severe("Unsaved personal inventories at shutdown: " + save.parts.keySet());
+                try {
+                    this.storage.retainUnsavedInventories(entry.getKey().playerId(), save.parts);
+                } catch (RuntimeException failure) {
+                    this.logger.log(Level.SEVERE, "Could not preserve personal inventories " + save.parts.keySet(), failure);
+                }
             }
         }
         tick(false);

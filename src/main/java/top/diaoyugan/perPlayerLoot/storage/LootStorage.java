@@ -1,6 +1,7 @@
 package top.diaoyugan.perPlayerLoot.storage;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -8,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -34,10 +36,15 @@ public final class LootStorage {
     private final PerPlayerLoot plugin;
     private final SqliteDatabase database;
     private final ClaimRepository claims;
+    private final RecoveryFile recoveryFile;
+    private final Map<UUID, Map<String, byte[]>> unsavedInventories = new HashMap<>();
+    private final List<StoredPersonalDrop> unsavedDrops = new ArrayList<>();
+    private String openedPassword;
 
     public LootStorage(final PerPlayerLoot plugin) {
         this.plugin = plugin;
         this.database = new SqliteDatabase(new File(plugin.getDataFolder(), "loot-data.sqlite"), plugin.getLogger());
+        this.recoveryFile = new RecoveryFile(plugin.getDataFolder().toPath().resolve("loot-recovery.sqlite"));
         this.claims = new ClaimRepository(
             this.database,
             plugin.getLogger(),
@@ -56,14 +63,16 @@ public final class LootStorage {
         }
 
         try {
-            this.database.open(this.plugin.settings().database().password());
+            this.openedPassword = this.plugin.settings().database().password();
+            this.database.open(this.openedPassword);
             this.database.transaction(ignored -> {
                 createTables();
                 return null;
             });
             new LegacyYamlMigrator(this.plugin, this).migrateIfNeeded();
+            replayRecoveryFile();
             removeTerminalPersonalDrops();
-        } catch (SQLException exception) {
+        } catch (SQLException | IOException exception) {
             this.database.close();
             throw new IllegalStateException("Could not open SQLite loot storage.", exception);
         } catch (RuntimeException exception) {
@@ -73,8 +82,60 @@ public final class LootStorage {
     }
 
     public void save() {
-        this.claims.close();
-        this.database.close();
+        try {
+            var snapshot = new RecoveryFile.Snapshot(this.unsavedInventories, this.unsavedDrops);
+            this.recoveryFile.write(this.openedPassword, snapshot);
+            if (!this.unsavedInventories.isEmpty() || !this.unsavedDrops.isEmpty()) {
+                this.plugin.getLogger().warning("Preserved unsaved loot data at " + this.recoveryFile.path()
+                    + ". The next start will retry applying it.");
+            }
+        } catch (IOException | SQLException failure) {
+            throw new IllegalStateException("Could not preserve unsaved loot data at " + this.recoveryFile.path(), failure);
+        } finally {
+            try {
+                this.claims.close();
+            } finally {
+                this.database.close();
+            }
+        }
+    }
+
+    private void replayRecoveryFile() throws IOException, SQLException {
+        try {
+            RecoveryFile.Snapshot snapshot = this.recoveryFile.read(this.openedPassword);
+            if (snapshot == null) return;
+            this.database.execute(connection -> {
+                try (Statement durability = connection.createStatement()) {
+                    durability.execute("PRAGMA synchronous=FULL");
+                }
+                try {
+                    return this.database.transaction(transaction -> {
+                        for (var player : snapshot.inventories().entrySet()) {
+                            writeContainerSnapshot(transaction, player.getKey(), player.getValue());
+                        }
+                        for (StoredPersonalDrop drop : snapshot.drops()) applyDropState(transaction, drop);
+                        return null;
+                    });
+                } finally {
+                    try (Statement durability = connection.createStatement()) {
+                        durability.execute("PRAGMA synchronous=NORMAL");
+                    }
+                }
+            });
+            this.recoveryFile.remove();
+            this.plugin.getLogger().info("Applied unsaved loot data from " + this.recoveryFile.path());
+        } catch (IOException | SQLException | RuntimeException failure) {
+            throw new SQLException("Could not apply " + this.recoveryFile.path()
+                + ". Preserve this file and fix the database before restarting.", failure);
+        }
+    }
+
+    public void retainUnsavedInventories(final UUID playerId, final Map<String, ItemStack[]> parts) {
+        this.unsavedInventories.computeIfAbsent(playerId, ignored -> new HashMap<>()).putAll(encodeInventories(parts));
+    }
+
+    public void retainUnsavedDrop(final PersonalDrop drop) {
+        this.unsavedDrops.add(StoredPersonalDrop.from(drop));
     }
 
     public CompletableFuture<Path> exportPlaintext() {
@@ -109,9 +170,13 @@ public final class LootStorage {
     public CompletableFuture<Void> setContainerInventoriesAsync(
         final UUID playerId, final Map<String, ItemStack[]> parts
     ) {
+        return writeContainerSnapshot(playerId, encodeInventories(parts));
+    }
+
+    private static Map<String, byte[]> encodeInventories(final Map<String, ItemStack[]> parts) {
         Map<String, byte[]> snapshot = new LinkedHashMap<>();
         parts.forEach((key, items) -> snapshot.put(key, ItemStackCodec.serializeItems(items)));
-        return writeContainerSnapshot(playerId, snapshot);
+        return snapshot;
     }
 
     CompletableFuture<Void> writeContainerSnapshot(final UUID playerId, final Map<String, byte[]> snapshot) {
@@ -351,6 +416,25 @@ public final class LootStorage {
         });
     }
 
+    public CompletableFuture<Void> persistPersonalDropAsync(final PersonalDrop drop) {
+        StoredPersonalDrop snapshot = StoredPersonalDrop.from(drop);
+        return this.database.submit(connection -> {
+            applyDropState(connection, snapshot);
+            return null;
+        });
+    }
+
+    private static void applyDropState(final Connection connection, final StoredPersonalDrop drop) throws SQLException {
+        if (drop.state().equals(PersonalDropState.PICKED_UP.name()) || drop.state().equals(PersonalDropState.EXPIRED.name())) {
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM personal_drops WHERE entity_uuid = ?")) {
+                statement.setString(1, drop.entityId());
+                statement.executeUpdate();
+            }
+        } else {
+            savePersonalDrop(connection, drop);
+        }
+    }
+
     /** Replaces a pending/recovered row with the UUID assigned to the spawned entity atomically. */
     public void replacePersonalDrop(final UUID previousDropId, final PersonalDrop activeDrop) {
         StoredPersonalDrop storedDrop = StoredPersonalDrop.from(activeDrop);
@@ -367,7 +451,7 @@ public final class LootStorage {
         });
     }
 
-    private void savePersonalDrop(final Connection database, final StoredPersonalDrop drop) throws SQLException {
+    private static void savePersonalDrop(final Connection database, final StoredPersonalDrop drop) throws SQLException {
         String sql = """
             INSERT INTO personal_drops(
                 entity_uuid, owner_uuid, source_uuid, item, world_uuid, x, y, z, yaw, pitch, created, state
@@ -857,19 +941,14 @@ public final class LootStorage {
         long created,
         String state
     ) {
-        private static StoredPersonalDrop from(final PersonalDrop drop) {
-            World world = drop.spawnLocation().getWorld();
-            return from(drop, world == null ? null : world.getUID());
-        }
-
-        static StoredPersonalDrop from(final PersonalDrop drop, final UUID worldId) {
+        static StoredPersonalDrop from(final PersonalDrop drop) {
             Location location = drop.spawnLocation();
             return new StoredPersonalDrop(
                 drop.entityId().toString(),
                 drop.ownerId().toString(),
                 drop.lootSourceId().toString(),
                 ItemStackCodec.serializeItem(drop.itemStack()),
-                worldId == null ? null : worldId.toString(),
+                drop.spawnWorldId() == null ? null : drop.spawnWorldId().toString(),
                 location.getX(),
                 location.getY(),
                 location.getZ(),

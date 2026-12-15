@@ -484,8 +484,7 @@ public final class LootListener implements Listener {
         if (!(event.getInventory().getHolder() instanceof PerPlayerLootInventoryHolder holder)) return;
         this.dirtyViews.remove(holder);
         ItemStack[] contents = event.getInventory().getContents();
-        this.saves.save(holder, contents);
-        if (this.plugin.isAdvancedLoggingEnabled()) {
+        if (this.saves.save(holder, contents) && this.plugin.isAdvancedLoggingEnabled()) {
             this.plugin.logAdvanced("Queued personal loot inventory: player=%s, sources=%s, slots=%d, items=[%s]",
                 LogDescriptions.player(event.getPlayer().getName(), holder.playerId()),
                 holder.parts().stream().map(InventoryPart::containerKey).toList(),
@@ -500,15 +499,24 @@ public final class LootListener implements Listener {
     }
 
     public void close() {
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            Inventory top = player.getOpenInventory().getTopInventory();
-            if (top.getHolder() instanceof PerPlayerLootInventoryHolder holder) {
-                this.saves.save(holder, top.getContents());
-                player.closeInventory();
+        try {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                try {
+                    Inventory top = player.getOpenInventory().getTopInventory();
+                    if (top.getHolder() instanceof PerPlayerLootInventoryHolder holder) {
+                        this.saves.save(holder, top.getContents());
+                        player.closeInventory();
+                    }
+                } catch (RuntimeException failure) {
+                    this.plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                        "Could not close personal loot inventory for " + player.getUniqueId(), failure);
+                }
             }
+            this.dirtyViews.forEach((holder, inventory) -> this.saves.save(holder, inventory.getContents()));
+        } finally {
+            this.dirtyViews.clear();
+            this.saves.flush();
         }
-        this.dirtyViews.clear();
-        this.saves.flush();
     }
 
     void openMinecartContainer(
@@ -533,6 +541,7 @@ public final class LootListener implements Listener {
                 if (title == null) title = Component.translatable("entity.minecraft.chest_minecart");
                 Inventory inventory = Bukkit.createInventory(holder, size, title);
                 inventory.setContents(contents);
+                holder.rememberContents(inventory.getContents());
                 player.openInventory(inventory);
             }
         );
@@ -564,6 +573,7 @@ public final class LootListener implements Listener {
                     ? Bukkit.createInventory(holder, size, Component.translatable(containerTitleKey(block.getType(), size)))
                     : Bukkit.createInventory(holder, size, customName);
                 inventory.setContents(contents);
+                holder.rememberContents(inventory.getContents());
                 player.openInventory(inventory);
                 openContainerLid(part.containerKey(), block.getLocation());
             }
@@ -589,6 +599,7 @@ public final class LootListener implements Listener {
                 ? Bukkit.createInventory(holder, 54, Component.translatable("container.chestDouble"))
                 : Bukkit.createInventory(holder, 54, customName);
             combined.setContents(contents);
+            holder.rememberContents(combined.getContents());
             player.openInventory(combined);
             for (LootContainerPart loadedPart : parts) {
                 openContainerLid(loadedPart.containerKey(), loadedPart.block().getLocation());
