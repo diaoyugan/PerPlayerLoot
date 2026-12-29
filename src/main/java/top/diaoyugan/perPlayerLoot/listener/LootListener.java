@@ -6,12 +6,12 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
@@ -55,7 +55,6 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.BlockInventoryHolder;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.loot.LootContext;
 import org.bukkit.loot.LootTable;
 import org.bukkit.loot.Lootable;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -529,7 +528,7 @@ public final class LootListener implements Listener {
         long openGeneration = beginContainerOpen(player);
         loadOrGenerate(
             player,
-            List.of(new LootSource(containerKey, minecart.getLocation(), lootTable, minecart.getSeed(), size)),
+            List.of(new LootSource(containerKey, minecart::getLocation, lootTable, minecart.getSeed(), size)),
             () -> isCurrentContainerOpen(player, openGeneration) && canStillOpen(player, minecart.getLocation())
                 && minecart.isValid() && isManagedNaturalLootMinecart(minecart),
             contents -> {
@@ -641,11 +640,8 @@ public final class LootListener implements Listener {
                     ItemStack[] contents;
                     if (serialized == null) {
                         Inventory inventory = Bukkit.createInventory(null, source.size());
-                        source.table().fillInventory(
-                            inventory,
-                            new Random(seed(source.key(), playerId, source.lootSeed(), includeLootSeed)),
-                            new LootContext.Builder(source.location()).killer(player).build()
-                        );
+                        long seed = LootSeed.CONTAINER.derive(source.key(), playerId, source.lootSeed(), includeLootSeed);
+                        PaperLootGenerator.fillInventory(source.table(), inventory, player, source.origin().get(), seed);
                         contents = inventory.getContents();
                         generated.put(source.key(), contents);
                     } else {
@@ -663,7 +659,7 @@ public final class LootListener implements Listener {
                         this.plugin.logAdvanced(
                             "%s personal loot inventory: player=%s, sourceKey=%s, location=%s, lootTable=%s, slots=%d, items=[%s]",
                             serialized == null ? "Generated" : "Loaded", LogDescriptions.player(player),
-                            source.key(), LogDescriptions.location(source.location()), source.table().getKey(),
+                            source.key(), LogDescriptions.location(source.origin().get()), source.table().getKey(),
                             source.size(), LogDescriptions.items(contents)
                         );
                     }
@@ -684,7 +680,7 @@ public final class LootListener implements Listener {
                         if (!sourceValid.getAsBoolean()) return;
                         for (LootSource source : sources) {
                             if (!source.key().startsWith("entity;")) {
-                                rememberLoadedContainerSource(source.location(), source.key());
+                                rememberLoadedContainerSource(source.origin().get(), source.key());
                             }
                         }
                         completion.accept(combined);
@@ -1137,15 +1133,6 @@ public final class LootListener implements Listener {
         return "entity;" + entityId;
     }
 
-    static long seed(final String containerKey, final UUID playerId, final long lootSeed, final boolean includeLootSeed) {
-        long result = 1125899906842597L;
-        if (includeLootSeed) result ^= lootSeed ^ (lootSeed >>> 32);
-        result = 31 * result + containerKey.hashCode();
-        result = 31 * result + playerId.getMostSignificantBits();
-        result = 31 * result + playerId.getLeastSignificantBits();
-        return result;
-    }
-
     private static String containerTitleKey(final Material material, final int size) {
         return switch (material) {
             case BARREL -> "container.barrel";
@@ -1175,7 +1162,7 @@ public final class LootListener implements Listener {
     ) {
     }
 
-    private record LootSource(String key, Location location, LootTable table, long lootSeed, int size) {
+    private record LootSource(String key, Supplier<Location> origin, LootTable table, long lootSeed, int size) {
     }
 
     private record LootContainerPart(
@@ -1185,7 +1172,8 @@ public final class LootListener implements Listener {
         String containerKey
     ) {
         LootSource source(final int size) {
-            return new LootSource(this.containerKey, this.block.getLocation(), this.lootTable, this.lootSeed, size);
+            return new LootSource(this.containerKey, () -> this.block.getLocation().toCenterLocation(),
+                this.lootTable, this.lootSeed, size);
         }
     }
 }

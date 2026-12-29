@@ -222,11 +222,54 @@ class LootStorageMigrationTest {
         }
     }
 
+    @Test
+    void switchingSeedInheritancePreservesSavedInventoriesAndTheirBackup() throws Exception {
+        UUID player = UUID.randomUUID();
+        String block = UUID.randomUUID() + ";4;64;4";
+        String cart = "entity;" + UUID.randomUUID();
+        Map<String, byte[]> original = Map.of(block, new byte[] {1, 2}, cart, new byte[] {3, 4});
+        LootStorage storage = openStorage();
+        try {
+            storage.writeContainerSnapshot(player, original).join();
+        } finally {
+            storage.save();
+        }
+
+        for (boolean inherit : new boolean[] {true, false}) {
+            LootStorage reopened = openStorage(inherit);
+            try {
+                for (var entry : original.entrySet()) {
+                    assertArrayEquals(entry.getValue(), reopened.getContainerInventoryDataAsync(entry.getKey(), player).join());
+                }
+                Path backup = reopened.exportPlaintext().join();
+                try (var copy = DriverManager.getConnection("jdbc:sqlite:" + backup);
+                     var statement = copy.createStatement();
+                     var rows = statement.executeQuery("SELECT container_key, player_uuid, contents FROM container_inventories")) {
+                    Set<String> keys = new HashSet<>();
+                    while (rows.next()) {
+                        String key = rows.getString("container_key");
+                        keys.add(key);
+                        assertEquals(player.toString(), rows.getString("player_uuid"));
+                        assertArrayEquals(original.get(key), rows.getBytes("contents"));
+                    }
+                    assertEquals(original.keySet(), keys);
+                }
+            } finally {
+                reopened.save();
+            }
+        }
+    }
+
     private LootStorage openStorage() {
+        return openStorage(false);
+    }
+
+    private LootStorage openStorage(final boolean inherit) {
         PerPlayerLoot plugin = mock(PerPlayerLoot.class);
         when(plugin.getDataFolder()).thenReturn(this.temporaryDirectory.toFile());
         when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
         PluginSettings settings = mock(PluginSettings.class);
+        when(settings.includeContainerLootTableSeed()).thenReturn(inherit);
         when(settings.database()).thenReturn(new PluginSettings.Database(""));
         when(plugin.settings()).thenReturn(settings);
 

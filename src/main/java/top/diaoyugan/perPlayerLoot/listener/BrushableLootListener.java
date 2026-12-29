@@ -1,12 +1,9 @@
 package top.diaoyugan.perPlayerLoot.listener;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
@@ -30,7 +27,6 @@ import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkPopulateEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.loot.LootContext;
 import org.bukkit.loot.LootTable;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
@@ -156,9 +152,14 @@ public final class BrushableLootListener implements Listener {
         BrushSession previous = this.sessions.get(sessionKey);
         boolean resetSession = previous == null || gameTime - previous.lastBrushTick() >= RESET_AFTER_TICKS;
         int brushCount = resetSession ? 1 : previous.brushCount() + 1;
-        List<ItemStack> loot = resetSession
-            ? populateLoot(player, block, lootTable, blockKey)
-            : previous.loot();
+        List<ItemStack> loot;
+        if (resetSession) {
+            boolean inherit = this.plugin.settings().includeContainerLootTableSeed();
+            long seed = LootSeed.ARCHAEOLOGY.derive(blockKey, playerId, brushable.getSeed(), inherit);
+            loot = PaperLootGenerator.brush(lootTable, player, block.getLocation().toCenterLocation(), seed);
+        } else {
+            loot = previous.loot();
+        }
         this.sessions.put(sessionKey, new BrushSession(brushCount, gameTime, loot, block.getLocation()));
         scheduleBrushPreview(
             player,
@@ -387,28 +388,6 @@ public final class BrushableLootListener implements Listener {
             + location.getBlockY() + ";" + location.getBlockZ();
     }
 
-    private static List<ItemStack> populateLoot(
-        final Player player,
-        final Block block,
-        final LootTable lootTable,
-        final String blockKey
-    ) {
-        Collection<ItemStack> generatedLoot = lootTable.populateLoot(
-            new Random(seed(blockKey, player.getUniqueId())),
-            new LootContext.Builder(block.getLocation())
-                .lootedEntity(player)
-                .killer(player)
-                .build()
-        );
-        List<ItemStack> loot = new ArrayList<>(generatedLoot.size());
-        for (ItemStack item : generatedLoot) {
-            if (item != null && !item.getType().isAir()) {
-                loot.add(item.clone());
-            }
-        }
-        return loot;
-    }
-
     private void scheduleBrushPreview(
         final Player player,
         final Block block,
@@ -522,12 +501,4 @@ public final class BrushableLootListener implements Listener {
             player.sendBlockUpdate(block.getLocation(), currentBrushable);
         }
     }
-
-    private static long seed(final String sourceKey, final UUID playerId) {
-        long result = 1125899906842597L;
-        result = 31 * result + sourceKey.hashCode();
-        result = 31 * result + playerId.getMostSignificantBits();
-        return 31 * result + playerId.getLeastSignificantBits();
-    }
-
 }

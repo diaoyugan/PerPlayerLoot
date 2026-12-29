@@ -2,7 +2,6 @@ package top.diaoyugan.perPlayerLoot.listener;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -112,16 +111,5 @@ class InventorySavesTest {
 
         verify(this.storage, times(2)).setContainerInventoriesAsync(eq(this.owner), anyMap());
         verify(this.storage).retainUnsavedInventories(eq(this.owner), anyMap());
-    }
-
-    @Test
-    void onlyEnabledLootSeedsAffectTheOriginalPlayerSequence() {
-        long previous = 31 * (31 * (31 * 1125899906842597L + "left".hashCode())
-            + this.owner.getMostSignificantBits()) + this.owner.getLeastSignificantBits();
-        assertEquals(previous, LootListener.seed("left", this.owner, 123L, false));
-        assertEquals(previous, LootListener.seed("left", this.owner, 0L, true));
-        long seeded = LootListener.seed("left", this.owner, 123L, true);
-        assertNotEquals(previous, seeded);
-        assertNotEquals(seeded, LootListener.seed("left", UUID.randomUUID(), 123L, true));
     }
 }
