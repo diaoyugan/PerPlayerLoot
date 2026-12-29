@@ -1,5 +1,6 @@
 [versions]
 paper-api = "26.2.build.135-stable"
+modern-paper = "26.4.build.71-alpha"
 minecraft = "26.2"
 protocollib = "5.4.0"
 junit = "5.13.4"
@@ -11,6 +12,7 @@ run-task = "3.0.2"
 
 [libraries]
 paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper-api" }
+modern-paper = { module = "io.papermc.paper:paper-api", version.ref = "modern-paper" }
 protocollib = { module = "net.dmulloy2:ProtocolLib", version.ref = "protocollib" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }

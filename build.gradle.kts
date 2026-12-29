@@ -8,9 +8,19 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
+val legacy by sourceSets.creating
+val modern by sourceSets.creating
+
 dependencies {
     compileOnly(libs.paper.api)
     compileOnly(libs.protocollib)
+
+    for (adapter in listOf(legacy, modern)) {
+        add(adapter.compileOnlyConfigurationName, sourceSets.main.get().output)
+        testRuntimeOnly(adapter.output)
+    }
+    add(legacy.compileOnlyConfigurationName, libs.paper.api)
+    add(modern.compileOnlyConfigurationName, libs.modern.paper)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
@@ -25,7 +35,26 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(25)
 }
 
+// The default test suite deliberately runs with only the 26.2 API.
+val modernTest = testing.suites.register<JvmTestSuite>("modernTest") {
+    useJUnitJupiter(libs.versions.junit.get())
+    dependencies {
+        implementation(sourceSets.main.get().output)
+        implementation(libs.modern.paper)
+        implementation(libs.mockito.core)
+        runtimeOnly(modern.output)
+    }
+}
+
 tasks {
+    check {
+        dependsOn(modernTest)
+    }
+
+    jar {
+        from(legacy.output, modern.output)
+    }
+
     runServer {
         minecraftVersion(libs.versions.minecraft.get())
         jvmArgs("-Xms2G", "-Xmx2G", "-Dcom.mojang.eula.agree=true")

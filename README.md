@@ -1,6 +1,6 @@
 # PerPlayerLoot
 
-PerPlayerLoot is a per-player loot plugin for Minecraft 26.2 servers running Paper.
+PerPlayerLoot is a per-player loot plugin for Paper servers.
 
 The plugin keeps a separate loot inventory and claim record for each player, so multiple players can explore the same natural structure and collect their own loot.
 
@@ -20,7 +20,7 @@ The plugin keeps a separate loot inventory and claim record for each player, so 
 
 Requirements
 
-- Paper 26.2
+- Paper 26.2 or later (see tested versions below)
 - Java 25
 - ProtocolLib (required for personal item-frame and archaeology loot)
 
@@ -28,11 +28,26 @@ Place the plugin JAR in the server's `plugins/` directory and start the server.
 
 Per-player loot containers work without ProtocolLib.
 
+### Version compatibility
+
+Use the same JAR across versions. PerPlayerLoot selects an adapter based on the Minecraft version reported by the server. For example, 26.3.1 uses Legacy, while 26.4.1, 26.10 and 27.1 use Modern.
+
+On untested versions, the plugin logs a warning and checks the loot API required by the selected adapter. If the check passes, startup continues. If it fails, the plugin logs the cause and stops before opening the database. Passing the startup check does not guarantee full compatibility in gameplay.
+
+| Paper | Adapter | Loot table behavior |
+| --- | --- | --- |
+| 26.2 up to, but excluding, 26.4 | Legacy | Paper uses the player's position when the player is supplied as `THIS_ENTITY`. Archaeology also uses `killer(player)` to pass the active brush. |
+| 26.4 and later | Modern | The player and loot origin are set separately. Block containers and suspicious blocks use the block center. Chest minecarts use their current position. Archaeology supplies the active brush directly as `TOOL`. |
+
+For example, a data pack that checks the height of a chest may give different results on Legacy if the player stands above it. Modern checks the parameters accepted and required by each loot table. If a required parameter is unavailable, generation stops and the server log identifies the table. The plugin does not save an empty inventory or mark the block as claimed on this error.
+
+The same JAR was tested on Paper 26.2 build 135, 26.3 build 278 and 26.4 build 71 (alpha). Back up your world and plugin data before upgrading. Both adapters use the same storage keys and inventory format. Saved loot is loaded without rolling again. For new loot, both use the player's current Luck, including modifiers, and the same SHA-256 seed calculation.
+
 ### Building from source
 
 Run `./gradlew build` on Linux or macOS, or `.\gradlew.bat build` on Windows.
 
-The JAR is written to `build/libs/`.
+Gradle compiles the shared code and Legacy adapter against Paper 26.2 and the Modern adapter against Paper 26.4. The `legacy` and `modern` source sets are packaged together in one JAR under `build/libs/`. Paper API classes are provided by the server.
 
 ## Configuration
 
@@ -88,7 +103,7 @@ The plugin manages `config-version`, adds missing options, removes retired optio
 ### Loot containers
 
 - `include-container-loot-table-seed`
-  - Includes the original container LootTable seed when generating loot. The default is `false`. Each player still gets an independent roll when enabled. This setting applies when an inventory is first generated. Previously saved inventories keep their contents.
+  - Includes the original loot table seed when generating new container or archaeology loot. The default is `false`. Each player still gets an independent roll when enabled. Previously saved inventories keep their contents.
 
 - `protect-natural-loot-containers-from-destruction`
   - Controls container destruction protection. When disabled, players and environmental damage can destroy containers regardless of the related `allow-*` settings and permissions.

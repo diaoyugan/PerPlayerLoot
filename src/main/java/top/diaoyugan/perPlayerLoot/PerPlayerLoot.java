@@ -14,6 +14,7 @@ import top.diaoyugan.perPlayerLoot.listener.ContainerProtectionListener;
 import top.diaoyugan.perPlayerLoot.listener.ClaimChunkListener;
 import top.diaoyugan.perPlayerLoot.listener.ClaimReadinessGuard;
 import top.diaoyugan.perPlayerLoot.logging.AdvancedLogger;
+import top.diaoyugan.perPlayerLoot.loot.LootGenerator;
 import top.diaoyugan.perPlayerLoot.message.Messages;
 import top.diaoyugan.perPlayerLoot.personal.PersonalDropManager;
 import top.diaoyugan.perPlayerLoot.personal.PersonalEntityVisibilityAdapter;
@@ -32,6 +33,7 @@ public final class PerPlayerLoot extends JavaPlugin {
 
     @Override
     public void onEnable() {
+        LootGenerator generator = LootGenerator.initialize(getServer(), getLogger());
         reloadPluginConfiguration();
         this.advancedLogger = new AdvancedLogger(this);
         this.advancedLogger.reload();
@@ -51,7 +53,8 @@ public final class PerPlayerLoot extends JavaPlugin {
 
         this.lootListener = new LootListener(
             this,
-            this.lootStorage
+            this.lootStorage,
+            generator
         );
         getServer().getPluginManager().registerEvents(
             lootListener,
@@ -72,7 +75,8 @@ public final class PerPlayerLoot extends JavaPlugin {
             this,
             this.lootStorage,
             this.personalDropManager,
-            claimReadiness
+            claimReadiness,
+            generator
         );
         getServer().getPluginManager().registerEvents(this.brushableLootListener, this);
         this.brushableLootListener.start();

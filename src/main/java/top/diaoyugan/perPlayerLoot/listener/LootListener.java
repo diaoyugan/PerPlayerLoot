@@ -64,6 +64,7 @@ import top.diaoyugan.perPlayerLoot.PerPlayerLoot;
 import top.diaoyugan.perPlayerLoot.config.ProtectionPolicy;
 import top.diaoyugan.perPlayerLoot.message.Messages;
 import top.diaoyugan.perPlayerLoot.logging.LogDescriptions;
+import top.diaoyugan.perPlayerLoot.loot.LootGenerator;
 import top.diaoyugan.perPlayerLoot.personal.PersonalDropManager;
 import top.diaoyugan.perPlayerLoot.storage.LootStorage;
 import top.diaoyugan.perPlayerLoot.storage.LootStorage.StoredContainer;
@@ -81,6 +82,7 @@ public final class LootListener implements Listener {
 
     private final PerPlayerLoot plugin;
     private final LootStorage storage;
+    private final LootGenerator generator;
     private final NamespacedKey lootContainerTableKey;
     private final NamespacedKey lootContainerSeedKey;
     private final InventorySaves saves;
@@ -94,10 +96,12 @@ public final class LootListener implements Listener {
 
     public LootListener(
         final PerPlayerLoot plugin,
-        final LootStorage storage
+        final LootStorage storage,
+        final LootGenerator generator
     ) {
         this.plugin = plugin;
         this.storage = storage;
+        this.generator = generator;
         this.saves = new InventorySaves(storage, plugin.getLogger());
         this.lootContainerTableKey = new NamespacedKey(plugin, "loot_container_table");
         this.lootContainerSeedKey = new NamespacedKey(plugin, "loot_container_seed");
@@ -641,7 +645,7 @@ public final class LootListener implements Listener {
                     if (serialized == null) {
                         Inventory inventory = Bukkit.createInventory(null, source.size());
                         long seed = LootSeed.CONTAINER.derive(source.key(), playerId, source.lootSeed(), includeLootSeed);
-                        PaperLootGenerator.fillInventory(source.table(), inventory, player, source.origin().get(), seed);
+                        this.generator.fillInventory(source.table(), inventory, player, source.origin().get(), seed);
                         contents = inventory.getContents();
                         generated.put(source.key(), contents);
                     } else {

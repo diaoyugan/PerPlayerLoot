@@ -37,6 +37,7 @@ import top.diaoyugan.perPlayerLoot.PerPlayerLoot;
 import top.diaoyugan.perPlayerLoot.config.ProtectionPolicy;
 import top.diaoyugan.perPlayerLoot.message.Messages;
 import top.diaoyugan.perPlayerLoot.logging.LogDescriptions;
+import top.diaoyugan.perPlayerLoot.loot.LootGenerator;
 import top.diaoyugan.perPlayerLoot.personal.PersonalDropManager;
 import top.diaoyugan.perPlayerLoot.storage.LootStorage;
 
@@ -48,6 +49,7 @@ public final class BrushableLootListener implements Listener {
 
     private final PerPlayerLoot plugin;
     private final LootStorage storage;
+    private final LootGenerator generator;
     private final PersonalDropManager personalDropManager;
     private final ClaimReadinessGuard claimReadiness;
     private final NamespacedKey lootTableKey;
@@ -59,10 +61,12 @@ public final class BrushableLootListener implements Listener {
         final PerPlayerLoot plugin,
         final LootStorage storage,
         final PersonalDropManager personalDropManager,
-        final ClaimReadinessGuard claimReadiness
+        final ClaimReadinessGuard claimReadiness,
+        final LootGenerator generator
     ) {
         this.plugin = plugin;
         this.storage = storage;
+        this.generator = generator;
         this.personalDropManager = personalDropManager;
         this.claimReadiness = claimReadiness;
         this.lootTableKey = new NamespacedKey(plugin, "brushable_loot_table");
@@ -156,7 +160,7 @@ public final class BrushableLootListener implements Listener {
         if (resetSession) {
             boolean inherit = this.plugin.settings().includeContainerLootTableSeed();
             long seed = LootSeed.ARCHAEOLOGY.derive(blockKey, playerId, brushable.getSeed(), inherit);
-            loot = PaperLootGenerator.brush(lootTable, player, block.getLocation().toCenterLocation(), seed);
+            loot = this.generator.brush(lootTable, player, block.getLocation().toCenterLocation(), seed);
         } else {
             loot = previous.loot();
         }
