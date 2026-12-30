@@ -2,10 +2,13 @@ package top.diaoyugan.perPlayerLoot.listener;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -63,6 +66,74 @@ class InventorySavesTest {
         assertFalse(saves.blocksOpen(this.owner, "right"));
         saves.tick(true);
         verify(this.storage, times(3)).setContainerInventoriesAsync(eq(this.owner), anyMap());
+    }
+
+    @Test
+    void linkageErrorsKeepLatestInventoryBlockedUntilRetrySucceeds() {
+        InventorySaves saves = queue();
+        ItemStack item = mock(ItemStack.class);
+        when(item.clone()).thenReturn(item);
+        CompletableFuture<Void> previous = new CompletableFuture<>();
+        when(this.storage.setContainerInventoriesAsync(eq(this.owner), anyMap()))
+            .thenReturn(previous)
+            .thenThrow(new NoSuchMethodError("serializeItemsAsBytes"))
+            .thenThrow(new NoSuchMethodError("serializeItemsAsBytes"))
+            .thenAnswer(call -> {
+                Map<String, ItemStack[]> retry = call.getArgument(1);
+                assertNull(retry.get("left")[0]);
+                assertSame(item, retry.get("right")[0]);
+                return CompletableFuture.completedFuture(null);
+            });
+
+        saves.save(this.holder, new ItemStack[] {item, null});
+        assertTrue(saves.save(this.holder, new ItemStack[] {null, item}));
+        previous.complete(null);
+        saves.tick(false);
+        assertFalse(saves.save(this.holder, new ItemStack[] {null, item}));
+        assertTrue(saves.blocksOpen(this.owner, "left"));
+        assertTrue(saves.blocksOpen(this.owner, "right"));
+
+        saves.tick(true);
+        assertTrue(saves.blocksOpen(this.owner, "left"));
+        assertTrue(saves.blocksOpen(this.owner, "right"));
+        saves.tick(true);
+        assertFalse(saves.blocksOpen(this.owner, "left"));
+        assertFalse(saves.blocksOpen(this.owner, "right"));
+        verify(this.storage, times(4)).setContainerInventoriesAsync(eq(this.owner), anyMap());
+    }
+
+    @Test
+    void shutdownStagesInventoryWhenRetryThrowsLinkageError() {
+        InventorySaves saves = queue();
+        when(this.storage.setContainerInventoriesAsync(eq(this.owner), anyMap()))
+            .thenReturn(CompletableFuture.failedFuture(new IllegalStateException()))
+            .thenThrow(new NoSuchMethodError("serializeItemsAsBytes"));
+        saves.save(this.holder, new ItemStack[2]);
+
+        saves.flush();
+
+        verify(this.storage, times(2)).setContainerInventoriesAsync(eq(this.owner), anyMap());
+        verify(this.storage).retainUnsavedInventories(eq(this.owner), anyMap());
+    }
+
+    @Test
+    void linkageErrorDuringShutdownRecoveryDoesNotSkipOtherInventories() {
+        InventorySaves saves = queue();
+        UUID other = UUID.randomUUID();
+        var otherHolder = new PerPlayerLootInventoryHolder(other, this.holder.parts());
+        when(this.storage.setContainerInventoriesAsync(any(UUID.class), anyMap()))
+            .thenReturn(CompletableFuture.failedFuture(new IllegalStateException()));
+        doThrow(new NoClassDefFoundError("ItemCodec")).doNothing()
+            .when(this.storage).retainUnsavedInventories(any(UUID.class), anyMap());
+        saves.save(this.holder, new ItemStack[2]);
+        saves.save(otherHolder, new ItemStack[2]);
+
+        saves.flush();
+
+        verify(this.storage).retainUnsavedInventories(eq(this.owner), anyMap());
+        verify(this.storage).retainUnsavedInventories(eq(other), anyMap());
+        assertTrue(saves.blocksOpen(this.owner, "left"));
+        assertTrue(saves.blocksOpen(other, "left"));
     }
 
     @Test

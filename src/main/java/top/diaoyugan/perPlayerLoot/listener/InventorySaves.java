@@ -42,7 +42,7 @@ final class InventorySaves {
         CompletableFuture<Void> write;
         try {
             write = this.storage.setContainerInventoriesAsync(holder.playerId(), parts);
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | LinkageError failure) {
             write = CompletableFuture.failedFuture(failure);
         }
         this.pending.put(holder, new Save(parts, write));
@@ -84,7 +84,7 @@ final class InventorySaves {
             if (!save.write.handle((result, failure) -> failure == null).join()) {
                 try {
                     this.storage.retainUnsavedInventories(entry.getKey().playerId(), save.parts);
-                } catch (RuntimeException failure) {
+                } catch (RuntimeException | LinkageError failure) {
                     this.logger.log(Level.SEVERE, "Could not preserve personal inventories " + save.parts.keySet(), failure);
                 }
             }
